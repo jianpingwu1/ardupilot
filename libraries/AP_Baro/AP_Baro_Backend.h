@@ -55,6 +55,7 @@ public:
         DEVTYPE_BARO_BMP390   = 0x14,
         DEVTYPE_BARO_BMP581   = 0x15,
         DEVTYPE_BARO_SPA06    = 0x16,
+        DEVTYPE_BARO_GDY112X  = 0x17,
     };
     
 protected:

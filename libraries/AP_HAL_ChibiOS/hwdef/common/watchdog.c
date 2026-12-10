@@ -13,14 +13,18 @@
 #define IWDG_BASE             0x40003000
 #elif defined(STM32F1) || defined(STM32F3)
 #define IWDG_BASE             0x40003000
+#elif defined(GD32H73X_75X)
+#define IWDG_BASE             WWDGT_BASE
 #else
 #error "Unsupported IWDG MCU config"
 #endif
 #endif
 
+#ifndef GD32H73X_75X
 #ifndef RCC_BASE
 #error "Unsupported IWDG RCC MCU config"
 #endif
+#endif // defined(GD32H73X_75X)
 
 /*
   define for controlling how long the watchdog is set for.
@@ -55,6 +59,11 @@
 #define WDG_RESET_CLEAR (1U<<23)
 #define WDG_RESET_IS_IWDG (1U<<29)
 #define WDG_RESET_IS_SFT (1U<<28)
+#elif defined(GD32H7)
+#define WDG_RESET_STATUS RCU_RSTSCK
+#define WDG_RESET_CLEAR RCU_RSTSCK_RSTFC
+#define WDG_RESET_IS_IWDG RCU_RSTSCK_FWDGTRSTF
+#define WDG_RESET_IS_SFT RCU_RSTSCK_SWRSTF
 #else
 #error "Unsupported IWDG MCU config"
 #endif
@@ -69,7 +78,7 @@ typedef struct
 } IWDG_Regs;
 
 #define IWDGD (*(IWDG_Regs *)(IWDG_BASE))
-
+//
 static uint32_t reset_reason;
 static bool watchdog_enabled;
 
@@ -80,10 +89,17 @@ void stm32_watchdog_init(void)
 {
     // setup the watchdog timeout
     // t = 4 * 2^PR * (RLR+1) / 32KHz
+#if defined(GD32H7)
+    FWDGT_CTL = FWDGT_WRITEACCESS_ENABLE;
+    FWDGT_PSC = FWDGT_PSC_DIV32; // changing this would change the definition of STM32_WDG_TIMEOUT_MS
+    FWDGT_RLD = STM32_WDG_TIMEOUT_MS - 1;
+    FWDGT_CTL = FWDGT_KEY_ENABLE;
+#else
     IWDGD.KR = 0x5555;
     IWDGD.PR = 3; // changing this would change the definition of STM32_WDG_TIMEOUT_MS
     IWDGD.RLR = STM32_WDG_TIMEOUT_MS - 1;
     IWDGD.KR = 0xCCCC;
+#endif
     watchdog_enabled = true;
 }
 
@@ -94,7 +110,11 @@ void stm32_watchdog_init(void)
 void stm32_watchdog_pat(void)
 {
     if (watchdog_enabled) {
+#if defined(GD32H7)
+        FWDGT_CTL = FWDGT_KEY_RELOAD;
+#else
         IWDGD.KR = 0xAAAA;
+#endif
     }
 }
 

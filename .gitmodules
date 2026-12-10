@@ -12,7 +12,8 @@
 	url = https://github.com/ArduPilot/googletest
 [submodule "modules/ChibiOS"]
 	path = modules/ChibiOS
-	url = https://github.com/ArduPilot/ChibiOS.git
+	url = https://github.com/jianpingwu1/ChibiOS.git
+	branch = gd32h7-ardupilot-4.6.3
 [submodule "modules/gsoap"]
 	path = modules/gsoap
 	url = https://github.com/ArduPilot/gsoap

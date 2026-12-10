@@ -64,16 +64,24 @@ bool sdcard_init()
 #endif
 #if HAL_USE_SDC
 
+#if defined(GD32H7)
+#if GD32_SDC_USE_SDIO1 == TRUE
+    auto &sdcd = SDCD1;
+#else
+    auto &sdcd = SDCD0;
+#endif
+#else
 #if STM32_SDC_USE_SDMMC2 == TRUE
     auto &sdcd = SDCD2;
 #else
     auto &sdcd = SDCD1;
 #endif
+#endif
 
     if (sdcd.bouncebuffer == nullptr) {
         // allocate 4k bouncebuffer for microSD to match size in
         // AP_Logger
-#if defined(STM32H7)
+#if defined(STM32H7) || defined(GD32H7)
         bouncebuffer_init(&sdcd.bouncebuffer, 4096, true);
 #else
         bouncebuffer_init(&sdcd.bouncebuffer, 4096, false);
@@ -164,10 +172,18 @@ void sdcard_stop(void)
     f_mount(nullptr, "/", 1);
 #endif
 #if HAL_USE_SDC
+#if defined(GD32H7)
+#if GD32_SDC_USE_SDIO1 == TRUE
+    auto &sdcd = SDCD1;
+#else
+    auto &sdcd = SDCD0;
+#endif
+#else
 #if STM32_SDC_USE_SDMMC2 == TRUE
     auto &sdcd = SDCD2;
 #else
     auto &sdcd = SDCD1;
+#endif
 #endif
     if (sdcard_running) {
         sdcDisconnect(&sdcd);

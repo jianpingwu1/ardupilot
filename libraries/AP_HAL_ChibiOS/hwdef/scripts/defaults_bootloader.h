@@ -57,4 +57,16 @@
 #define STM32_DMA_REQUIRED 1
 #endif
 
+/*
+  GD32H7 bootloader also runs check_ecc_flash_region() which uses
+  dmaStreamAlloc/dmaStartMemCopy/dmaWaitCompletion from gd32_dma.c.
+ */
+#if !defined(GD32_DMA_REQUIRED) && defined(GD32H7)
+#define GD32_DMA_REQUIRED 1
+#endif
+
+#ifndef HAL_OS_POSIX_IO
+#define HAL_OS_POSIX_IO 0
+#endif
+
 #define AP_NETWORKING_CAN_MCAST_BRIDGING_ENABLED 0

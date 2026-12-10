@@ -537,11 +537,18 @@ const USBConfig usbcfg = {
   sof_handler
 };
 
+// GD32 USBHS0 is driven by USBD0, STM32 OTG1 by USBD1
+#if defined(GD32_USB_USE_USBHS0) && GD32_USB_USE_USBHS0
+#define DUALCDC_USBD USBD0
+#else
+#define DUALCDC_USBD USBD1
+#endif
+
 /*
  * Serial over USB driver configuration 1.
  */
 const SerialUSBConfig serusbcfg1 = {
-  &USBD1,
+  &DUALCDC_USBD,
   USB_DATA_REQUEST_EP_A,
   USB_DATA_AVAILABLE_EP_A,
   USB_INTERRUPT_REQUEST_EP_A
@@ -551,7 +558,7 @@ const SerialUSBConfig serusbcfg1 = {
  * Serial over USB driver configuration 2.
  */
 const SerialUSBConfig serusbcfg2 = {
-  &USBD1,
+  &DUALCDC_USBD,
   USB_DATA_REQUEST_EP_B,
   USB_DATA_AVAILABLE_EP_B,
   USB_INTERRUPT_REQUEST_EP_B

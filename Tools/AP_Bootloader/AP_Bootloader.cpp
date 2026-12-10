@@ -75,9 +75,15 @@ int main(void)
     flash_init();
 
 #if AP_FLASH_ECC_CHECK_ENABLED
-    check_ecc_errors();
+#if defined(GD32H7) && AP_FASTBOOT_ENABLED
+    // full-flash DMA scan takes ~1.9s on GD32H7, too slow for GCS reconnect
+    if (check_fast_reboot() != RTC_BOOT_FAST)
 #endif
-    
+    {
+        check_ecc_errors();
+    }
+#endif
+
 #ifdef STM32F427xx
     if (BOARD_FLASH_SIZE > 1024 && check_limit_flash_1M()) {
         board_info.fw_size = (1024 - (FLASH_BOOTLOADER_LOAD_KB + APP_START_OFFSET_KB))*1024;

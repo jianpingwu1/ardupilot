@@ -29,6 +29,11 @@ class ChibiOSHWDef(object):
     # output variables for each pin
     f4f7_vtypes = ['MODER', 'OTYPER', 'OSPEEDR', 'PUPDR', 'ODR', 'AFRL', 'AFRH']
     f1_vtypes = ['CRL', 'CRH', 'ODR']
+    # GD32's GPIOv1 LLD uses its own register names (CTL/OMODE/OSPD/PUD/OCTL/
+    # AFSEL0/AFSEL1) instead of STM32's MODER/OTYPER/OSPEEDR/PUPDR/AFRL/AFRH,
+    # but the underlying bit layout is identical (verified against the real
+    # vendor board.h at modules/ChibiOS/os/hal/boards/GD32H759I_EVAL/board.h).
+    gd32_vtypes = ['CTL', 'OMODE', 'OSPD', 'PUD', 'OCTL', 'AFSEL0', 'AFSEL1']
     af_labels = ['USART', 'UART', 'SPI', 'I2C', 'SDIO', 'SDMMC', 'OTG', 'JT', 'TIM', 'CAN', 'QUADSPI', 'OCTOSPI', 'ETH', 'MCO']
 
     def __init__(self, quiet=False, bootloader=False, signed_fw=False, outdir=None, hwdef=[], default_params_filepath=None):
@@ -166,6 +171,8 @@ class ChibiOSHWDef(object):
             self.pincount = lib.pincount
         if self.mcu_series.startswith("STM32F1"):
             self.vtypes = self.f1_vtypes
+        elif self.mcu_series.startswith("GD32"):
+            self.vtypes = self.gd32_vtypes
         else:
             self.vtypes = self.f4f7_vtypes
         self.ports = self.pincount.keys()
@@ -173,9 +180,10 @@ class ChibiOSHWDef(object):
         for port in self.ports:
             self.portmap[port] = []
             for pin in range(self.pincount[port]):
-                self.portmap[port].append(self.generic_pin(port, pin, None, self.default_gpio[0], self.default_gpio[1:], self.mcu_type, self.mcu_series, self.get_ADC1_chan, self.get_ADC2_chan, self.get_ADC3_chan, self.af_labels))  # noqa
+                self.portmap[port].append(self.generic_pin(port, pin, None, self.default_gpio[0], self.default_gpio[1:], self.mcu_type, self.mcu_series, self.get_ADC0_chan, self.get_ADC1_chan, self.get_ADC2_chan, self.get_ADC3_chan, self.af_labels))  # noqa
 
-        if self.mcu_series.startswith("STM32H7") or self.mcu_series.startswith("STM32F7"):
+        if self.mcu_series.startswith("STM32H7") or self.mcu_series.startswith("STM32F7") \
+                or self.mcu_series.startswith("GD32H7"):
             # default DMA off on I2C for H7, we're much better off reducing DMA sharing
             self.dma_exclude_pattern = ['I2C*']
 
@@ -215,6 +223,19 @@ class ChibiOSHWDef(object):
             if t.startswith(ptype):
                 return True
         return False
+
+    def get_ADC0_chan(self, mcu, pin):
+        '''return ADC0 channel for an analog pin (GD32 0-based naming)'''
+        import importlib
+        try:
+            lib = importlib.import_module(mcu)
+            ADC0_map = lib.ADC0_map
+        except ImportError:
+            self.error("Unable to find ADC0_Map for MCU %s" % mcu)
+
+        if pin not in ADC0_map:
+            self.error("Unable to find ADC0 channel for pin %s" % pin)
+        return ADC0_map[pin]
 
     def get_ADC1_chan(self, mcu, pin):
         '''return ADC1 channel for an analog pin'''
@@ -266,6 +287,7 @@ class ChibiOSHWDef(object):
                      extra,
                      mcu_type,
                      mcu_series,
+                     get_ADC0_chan,
                      get_ADC1_chan,
                      get_ADC2_chan,
                      get_ADC3_chan,
@@ -281,6 +303,7 @@ class ChibiOSHWDef(object):
             self.mcu_type = mcu_type
             self.mcu_series = mcu_series
             # these are methods supplied to us to resolve channel numbers:
+            self.get_ADC0_chan = get_ADC0_chan
             self.get_ADC1_chan = get_ADC1_chan
             self.get_ADC2_chan = get_ADC2_chan
             self.get_ADC3_chan = get_ADC3_chan
@@ -377,6 +400,10 @@ class ChibiOSHWDef(object):
             '''return one of ALTERNATE, OUTPUT, ANALOG, INPUT'''
             return "PIN_MODE_%s(%uU)" % (self.get_MODER_value(), self.pin)
 
+        def get_CTL(self):
+            '''GD32 CTL register: same 2-bit mode encoding as STM32 MODER'''
+            return "PIN_MODE_%s(%uU)" % (self.get_MODER_value(), self.pin)
+
         def get_OTYPER_value(self):
             '''return one of PUSHPULL, OPENDRAIN'''
             v = 'PUSHPULL'
@@ -391,6 +418,10 @@ class ChibiOSHWDef(object):
 
         def get_OTYPER(self):
             '''return one of PUSHPULL, OPENDRAIN'''
+            return "PIN_OTYPE_%s(%uU)" % (self.get_OTYPER_value(), self.pin)
+
+        def get_OMODE(self):
+            '''GD32 OMODE register: same PUSHPULL/OPENDRAIN encoding as STM32 OTYPER'''
             return "PIN_OTYPE_%s(%uU)" % (self.get_OTYPER_value(), self.pin)
 
         def get_OSPEEDR_value(self):
@@ -414,6 +445,13 @@ class ChibiOSHWDef(object):
         def get_OSPEEDR(self):
             '''return one of SPEED_VERYLOW, SPEED_LOW, SPEED_MEDIUM, SPEED_HIGH'''
             return "PIN_O%s(%uU)" % (self.get_OSPEEDR_value(), self.pin)
+
+        def get_OSPD(self):
+            '''GD32 OSPD register: same 2-bit speed encoding as STM32 OSPEEDR,
+            but GD32's macro names are LOWEST/MID1/MID2/HIGHEST rather than
+            VERYLOW/LOW/MEDIUM/HIGH (verified against the vendor board.h)'''
+            gd32_names = ['PIN_OSPEED_LOWEST', 'PIN_OSPEED_MID1', 'PIN_OSPEED_MID2', 'PIN_OSPEED_HIGHEST']
+            return "%s(%uU)" % (gd32_names[self.get_OSPEEDR_int()], self.pin)
 
         def get_PUPDR_value(self):
             '''return one of FLOATING, PULLUP, PULLDOWN'''
@@ -461,6 +499,10 @@ class ChibiOSHWDef(object):
             '''return one of FLOATING, PULLUP, PULLDOWN wrapped in PIN_PUPDR_ macro'''
             return "PIN_PUPDR_%s(%uU)" % (self.get_PUPDR_value(), self.pin)
 
+        def get_PUD(self):
+            '''GD32 PUD register: same FLOATING/PULLUP/PULLDOWN encoding as STM32 PUPDR'''
+            return "PIN_PUPDR_%s(%uU)" % (self.get_PUPDR_value(), self.pin)
+
         def get_ODR_F1_value(self):
             '''return one of LOW, HIGH'''
             values = ['LOW', 'HIGH']
@@ -494,6 +536,10 @@ class ChibiOSHWDef(object):
             '''return one of LOW, HIGH wrapped in PIN_ODR macro'''
             return "PIN_ODR_%s(%uU)" % (self.get_ODR_value(), self.pin)
 
+        def get_OCTL(self):
+            '''GD32 OCTL register: same LOW/HIGH encoding as STM32 ODR'''
+            return "PIN_ODR_%s(%uU)" % (self.get_ODR_value(), self.pin)
+
         def get_AFIO_value(self):
             '''return AFIO'''
             af = self.af
@@ -516,6 +562,14 @@ class ChibiOSHWDef(object):
             if self.pin < 8:
                 return None
             return self.get_AFIO()
+
+        def get_AFSEL0(self):
+            '''GD32 AFSEL0 register: same low-8-pins AF encoding as STM32 AFRL'''
+            return self.get_AFRL()
+
+        def get_AFSEL1(self):
+            '''GD32 AFSEL1 register: same high-8-pins AF encoding as STM32 AFRH'''
+            return self.get_AFRH()
 
         def get_CR_F1(self):
             '''return CR FLAGS for STM32F1xx'''
@@ -605,13 +659,14 @@ class ChibiOSHWDef(object):
         def pal_modeline(self):
             '''return a mode line suitable for palSetModeLine()'''
             # MODER, OTYPER, OSPEEDR, PUPDR, ODR, AFRL, AFRH
-            ret = 'PAL_STM32_MODE_' + self.get_MODER_value()
-            ret += '|PAL_STM32_OTYPE_' + self.get_OTYPER_value()
-            ret += '|PAL_STM32_SPEED(%u)' % self.get_OSPEEDR_int()
-            ret += '|PAL_STM32_PUPDR_' + self.get_PUPDR_value()
+            pfx = 'PAL_GD32_' if self.mcu_series.startswith("GD32") else 'PAL_STM32_'
+            ret = pfx + 'MODE_' + self.get_MODER_value()
+            ret += '|' + pfx + 'OTYPE_' + self.get_OTYPER_value()
+            ret += '|' + pfx + 'SPEED(%u)' % self.get_OSPEEDR_int()
+            ret += '|' + pfx + 'PUPDR_' + self.get_PUPDR_value()
             af = self.get_AFIO_value()
             if af != 0:
-                ret += '|PAL_STM32_ALTERNATE(%u)' % af
+                ret += '|' + pfx + 'ALTERNATE(%u)' % af
 
             return ret
 
@@ -645,6 +700,8 @@ class ChibiOSHWDef(object):
             str = ''
             if self.af is not None:
                 str += " AF%u" % self.af
+            if self.get_ADC0_chan is not None and self.type.startswith('ADC0'):
+                str += " ADC0_IN%u" % self.get_ADC0_chan(self.mcu_type, self.portpin)
             if self.type.startswith('ADC1'):
                 str += " ADC1_IN%u" % self.get_ADC1_chan(self.mcu_type, self.portpin)
             if self.type.startswith('ADC2'):
@@ -721,14 +778,23 @@ class ChibiOSHWDef(object):
         if self.mcu_series.startswith("STM32H7") or self.mcu_series.startswith("STM32G4"):
             prefix = "FDCAN"
             cast = "CanType"
+        elif self.mcu_series.startswith("GD32"):
+            # GD32 headers give plain base addresses, not struct pointers
+            prefix = "CAN"
+            cast = None
         else:
             prefix = "CAN"
             cast = "bxcan::CanType"
 
+        # peripheral number of the first CAN, GD32 counts CAN0..CAN2
+        can_first = 0 if cast is None else 1
+
         # allow for optional CAN_ORDER option giving bus order
         can_order_str = self.get_config('CAN_ORDER', required=False, aslist=True)
         if can_order_str:
-            can_order = [int(s) for s in can_order_str]
+            can_order = [int(s) + 1 - can_first for s in can_order_str]
+        elif cast is None:
+            can_order = [i + 1 for i in range(3) if 'CAN%u' % i in self.bytype]
         else:
             can_order = []
             for i in range(1, 3):
@@ -737,7 +803,10 @@ class ChibiOSHWDef(object):
 
         base_list = []
         for i in can_order:
-            base_list.append("reinterpret_cast<%s*>(uintptr_t(%s%s_BASE))" % (cast, prefix, i))
+            if cast is None:
+                base_list.append("uint32_t(%s%u)" % (prefix, i - 1 + can_first))
+            else:
+                base_list.append("reinterpret_cast<%s*>(uintptr_t(%s%s_BASE))" % (cast, prefix, i))
             f.write("#define HAL_CAN_IFACE%u_ENABLE\n" % i)
 
         can_rev_order = [-1]*3
@@ -769,6 +838,13 @@ class ChibiOSHWDef(object):
                 return True
         return False
 
+    def is_gd32h7_ramcode(self):
+        '''GD32H7 hot code is relocated into ITCM and AXI SRAM at boot.
+           The bootloader stays in flash.'''
+        return (self.mcu_series.startswith("GD32H7") and
+                not self.is_bootloader_fw() and
+                self.get_mcu_config('INSTRUCTION_RAM', False) is not None)
+
     def get_ram_map(self, use_bootloader=False):
         '''get RAM_MAP. May be different for bootloader'''
         if self.is_bootloader_fw() or use_bootloader:
@@ -777,6 +853,10 @@ class ChibiOSHWDef(object):
                 return ram_map
         elif self.env_vars['EXT_FLASH_SIZE_MB'] and not self.env_vars['INT_FLASH_PRIMARY']:
             ram_map = self.get_mcu_config('RAM_MAP_EXTERNAL_FLASH', False)
+            if ram_map is not None:
+                return ram_map
+        elif self.is_gd32h7_ramcode():
+            ram_map = self.get_mcu_config('RAM_MAP_RAMCODE', False)
             if ram_map is not None:
                 return ram_map
         elif int(self.env_vars.get('USE_ALT_RAM_MAP', 0)) == 1:
@@ -821,6 +901,11 @@ class ChibiOSHWDef(object):
             return [1] * self.get_config('FLASH_SIZE_KB', type=int)
         elif mcu_series.startswith('STM32L4') and self.mcu_type.startswith('STM32L4R'):
             # STM32L4PLUS
+            return [4] * (self.get_config('FLASH_SIZE_KB', type=int)//4)
+        elif mcu_series.startswith('GD32H7'):
+            # GD32H73x/75x FMC: uniform 4KB sector erase granularity
+            # across the whole flash array (confirmed against the vendor
+            # reference manual, see libraries/AP_HAL_ChibiOS/hwdef/common/flash.c)
             return [4] * (self.get_config('FLASH_SIZE_KB', type=int)//4)
         elif (mcu_series.startswith('STM32F105') or
               mcu_series.startswith('STM32F3') or
@@ -878,6 +963,10 @@ class ChibiOSHWDef(object):
                 return ret
         return None
 
+    def get_flash_storage_page_mult(self):
+        '''physical pages per logical storage sector from AP_FLASH_STORAGE_PAGE_MULT, 1 when it is not set'''
+        return self.intdefines.get('AP_FLASH_STORAGE_PAGE_MULT', 0) or 1
+
     def validate_flash_storage_size(self):
         '''check there is room for storage with HAL_STORAGE_SIZE'''
         if self.intdefines.get('HAL_WITH_RAMTRON', 0) == 1:
@@ -888,6 +977,7 @@ class ChibiOSHWDef(object):
         page_size = pages[storage_flash_page] * 1024
         if self.intdefines.get('AP_FLASH_STORAGE_DOUBLE_PAGE', 0) == 1:
             page_size *= 2
+        page_size *= self.get_flash_storage_page_mult()
         storage_size = self.intdefines.get('HAL_STORAGE_SIZE', None)
         if storage_size is None:
             self.error('Need HAL_STORAGE_SIZE define')
@@ -935,7 +1025,10 @@ class ChibiOSHWDef(object):
             f.write('#define %s_MCUCONF\n\n' % mcu_subtype[:-2])
         f.write('#define %s\n\n' % mcu_subtype)
         f.write('// crystal frequency\n')
-        f.write('#define STM32_HSECLK %sU\n\n' % self.get_config('OSCILLATOR_HZ'))
+        if self.mcu_series.startswith("GD32"):
+            f.write('#define GD32_HXTALCLK %sU\n\n' % self.get_config('OSCILLATOR_HZ'))
+        else:
+            f.write('#define STM32_HSECLK %sU\n\n' % self.get_config('OSCILLATOR_HZ'))
         f.write('// UART used for stdout (printf)\n')
         if self.get_config('STDOUT_SERIAL', required=False):
             f.write('#define HAL_STDOUT_SERIAL %s\n\n' % self.get_config('STDOUT_SERIAL'))
@@ -945,6 +1038,11 @@ class ChibiOSHWDef(object):
             f.write('// SDIO available, enable POSIX filesystem support\n')
             f.write('#define USE_POSIX\n\n')
             f.write('#define HAL_USE_SDC TRUE\n')
+            if self.mcu_series.startswith("GD32"):
+                if self.have_type_prefix('SDIO1'):
+                    f.write('#define GD32_SDC_USE_SDIO1 TRUE\n')
+                else:
+                    f.write('#define GD32_SDC_USE_SDIO0 TRUE\n')
             self.build_flags.append('USE_FATFS=yes')
             self.env_vars['WITH_FATFS'] = "1"
         elif self.have_type_prefix('SDMMC2'):
@@ -985,6 +1083,13 @@ class ChibiOSHWDef(object):
             f.write('#define HAL_USE_SERIAL_USB TRUE\n')
         if 'OTG2' in self.bytype:
             f.write('#define STM32_USB_USE_OTG2                  TRUE\n')
+
+        if 'USBHS0' in self.bytype:
+            f.write('#define GD32_USB_USE_USBHS0               TRUE\n')
+            f.write('#define HAL_USE_USB                       TRUE\n')
+            f.write('#define HAL_USE_SERIAL_USB                TRUE\n')
+        if 'USBHS1' in self.bytype:
+            f.write('#define GD32_USB_USE_USBHS1               TRUE\n')
 
         if 'ETH1' in self.bytype:
             self.enable_networking(f)
@@ -1068,7 +1173,10 @@ class ChibiOSHWDef(object):
 
         self.env_vars['EXT_FLASH_SIZE_MB'] = self.get_config('EXT_FLASH_SIZE_MB', default=0, type=int)
         self.env_vars['INT_FLASH_PRIMARY'] = self.get_config('INT_FLASH_PRIMARY', default=False, type=bool)
-        if self.env_vars['EXT_FLASH_SIZE_MB'] and not self.is_bootloader_fw() and not self.env_vars['INT_FLASH_PRIMARY']:
+        ext_flash_ram_code = (self.env_vars['EXT_FLASH_SIZE_MB'] and
+                              not self.is_bootloader_fw() and
+                              not self.env_vars['INT_FLASH_PRIMARY'])
+        if ext_flash_ram_code or self.is_gd32h7_ramcode():
             f.write('#define CRT0_AREAS_NUMBER 4\n')
             f.write('#define __FASTRAMFUNC__ __attribute__ ((__section__(".fastramfunc")))\n')
             f.write('#define __RAMFUNC__ __attribute__ ((__section__(".ramfunc")))\n')
@@ -1128,6 +1236,7 @@ class ChibiOSHWDef(object):
         regions = []
         cc_regions = []
         total_memory = 0
+        gd32_dma_ram_base = None
         for (address, size, flags) in ram_map:
             size *= 1024
             cc_regions.append('{0x%08x, 0x%08x, CRASH_CATCHER_BYTE }' % (address, address + size))
@@ -1136,9 +1245,16 @@ class ChibiOSHWDef(object):
                 size -= ram_reserve_start
             regions.append('{(void*)0x%08x, 0x%08x, 0x%02x }' % (address, size, flags))
             total_memory += size
+            if self.mcu_series.startswith('GD32') and (flags & 1):
+                # one MPU region makes this block non-cacheable, so it must be 64K and naturally aligned
+                if size != 0x10000 or address % size:
+                    self.error('GD32 DMA RAM block must be 64K and 64K aligned: 0x%08x %u' % (address, size))
+                gd32_dma_ram_base = address
         f.write('#define HAL_MEMORY_REGIONS %s\n' % ', '.join(regions))
         f.write('#define HAL_CC_MEMORY_REGIONS %s\n' % ', '.join(cc_regions))
         f.write('#define HAL_MEMORY_TOTAL_KB %u\n' % (total_memory/1024))
+        if gd32_dma_ram_base is not None:
+            f.write('#define GD32_DMA_RAM_BASE 0x%08xU\n' % gd32_dma_ram_base)
 
         f.write('\n// CPU serial number (12 bytes)\n')
         udid_start = self.get_mcu_config('UDID_START')
@@ -1289,7 +1405,10 @@ class ChibiOSHWDef(object):
             f.write('#define HAL_ROMFS_UNCOMPRESSED\n')
 
         if not self.is_bootloader_fw():
-            f.write('''#define STM32_DMA_REQUIRED TRUE\n\n''')
+            if self.mcu_series.startswith("GD32"):
+                f.write('''#define GD32_DMA_REQUIRED TRUE\n\n''')
+            else:
+                f.write('''#define STM32_DMA_REQUIRED TRUE\n\n''')
 
         if self.is_bootloader_fw():
             # do not enable flash protection in bootloader, even if hwdef
@@ -1324,7 +1443,7 @@ class ChibiOSHWDef(object):
                 flash_size = min(flash_size, offset)
             else:
                 # storage is before flash, need to ensure storage fits
-                offset2 = self.get_flash_page_offset_kb(storage_flash_page+2)
+                offset2 = self.get_flash_page_offset_kb(storage_flash_page + 2 * self.get_flash_storage_page_mult())
                 if flash_reserve_start < offset2:
                     self.error("Storage overlaps flash")
 
@@ -1389,7 +1508,24 @@ class ChibiOSHWDef(object):
         if ram_reserve_start > 0 and ram0_start_address == ram0_start:
             ram0_start += ram_reserve_start
             ram0_len -= ram_reserve_start
-        if ext_flash_length == 0 or self.is_bootloader_fw():
+        if self.is_gd32h7_ramcode():
+            # internal flash is the only flash, but hot code is relocated into
+            # ITCM and AXI SRAM, so the four area crt0 layout is used. The
+            # vector table stays in flash, no COPY_VECTORS_TO_RAM here.
+            self.env_vars['HAS_EXTERNAL_FLASH_SECTIONS'] = 0
+            f.write('''/* generated ldscript.ld */
+MEMORY
+{
+    default_flash (rx) : org = 0x%08x, len = %uK
+    instram : org = 0x%08x, len = %uK
+    ram0  : org = 0x%08x, len = %u
+    flashram  : org = 0x%08x, len = %u
+    dataram  : org = 0x%08x, len = %u
+}
+
+INCLUDE common.ld
+''' % (flash_base, flash_length, instruction_ram_base, instruction_ram_length, ram0_start, ram0_len, ram1_start, ram1_len, ram2_start, ram2_len))  # noqa
+        elif ext_flash_length == 0 or self.is_bootloader_fw():
             self.env_vars['HAS_EXTERNAL_FLASH_SECTIONS'] = 0
             f.write('''/* generated ldscript.ld */
 MEMORY
@@ -1461,7 +1597,7 @@ INCLUDE common.ld
 
     def write_USB_config(self, f):
         '''write USB config defines'''
-        if not self.have_type_prefix('OTG'):
+        if not self.have_type_prefix('OTG') and not self.have_type_prefix('USBHS'):
             return
         f.write('// USB configuration\n')
         (USB_VID, USB_PID) = self.get_USB_IDs()
@@ -1533,14 +1669,17 @@ INCLUDE common.ld
             f.write('#define HAL_USE_SPI FALSE\n')
             return
         devlist = []
+        # macro name must match the vendor prefix dma_resolver.py uses when it
+        # #defines *_SPI_SPIx_DMA_STREAMS
+        dma_streams_pfx = 'GD32' if self.mcu_series.startswith("GD32") else 'STM32'
         for dev in self.spi_list:
             n = int(dev[3:])
             devlist.append('HAL_SPI%u_CONFIG' % n)
             sck_pin = self.bylabel['SPI%s_SCK' % n]
             sck_line = 'PAL_LINE(GPIO%s,%uU)' % (sck_pin.port, sck_pin.pin)
             f.write(
-                '#define HAL_SPI%u_CONFIG { &SPID%u, %u, STM32_SPI_SPI%u_DMA_STREAMS, %s }\n'
-                % (n, n, n, n, sck_line))
+                '#define HAL_SPI%u_CONFIG { &SPID%u, %u, %s_SPI_SPI%u_DMA_STREAMS, %s }\n'
+                % (n, n, n, dma_streams_pfx, n, sck_line))
         f.write('#define HAL_SPI_BUS_LIST %s\n\n' % ','.join(devlist))
         self.write_SPI_table(f)
 
@@ -1712,6 +1851,8 @@ INCLUDE common.ld
                     dev[i] = self.parse_spi_device(dev[i])
                 elif dev[i].startswith("I2C:"):
                     (wrapper, dev[i]) = self.parse_i2c_device(dev[i])
+                    if dev[i].startswith('hal.i2c_mgr'):
+                        dev[i] = 'std::move(%s)' % dev[i]
             n = len(devlist)+1
             devlist.append('HAL_MAG_PROBE%u' % n)
             f.write(
@@ -1877,16 +2018,21 @@ INCLUDE common.ld
         crash_uart = None
 
         # write config for CrashCatcher UART
-        if not serial_list[0].startswith('OTG') and not serial_list[0].startswith('EMPTY'):
+        non_crash_pfx = ('OTG', 'USBHS', 'EMPTY')
+        if not serial_list[0].startswith(non_crash_pfx):
             crash_uart = serial_list[0]
-        elif not serial_list[2].startswith('OTG') and not serial_list[2].startswith('EMPTY'):
+        elif not serial_list[2].startswith(non_crash_pfx):
             crash_uart = serial_list[2]
 
         if crash_uart is not None and self.get_config('FLASH_SIZE_KB', type=int) >= 2048:
+            is_gd32 = self.mcu_series.startswith("GD32")
+            crash_pfx = 'GD32' if is_gd32 else 'STM32'
+            reset_enable_pfx = 'rcu' if is_gd32 else 'rcc'
             f.write('#define HAL_CRASH_SERIAL_PORT %s\n' % crash_uart)
-            f.write('#define IRQ_DISABLE_HAL_CRASH_SERIAL_PORT() nvicDisableVector(STM32_%s_NUMBER)\n' % crash_uart)
-            f.write('#define RCC_RESET_HAL_CRASH_SERIAL_PORT() rccReset%s(); rccEnable%s(true)\n' % (crash_uart, crash_uart))
-            f.write('#define HAL_CRASH_SERIAL_PORT_CLOCK STM32_%sCLK\n' % crash_uart)
+            f.write('#define IRQ_DISABLE_HAL_CRASH_SERIAL_PORT() nvicDisableVector(%s_%s_NUMBER)\n' % (crash_pfx, crash_uart))
+            f.write('#define RCC_RESET_HAL_CRASH_SERIAL_PORT() %sReset%s(); %sEnable%s(true)\n' %
+                    (reset_enable_pfx, crash_uart, reset_enable_pfx, crash_uart))
+            f.write('#define HAL_CRASH_SERIAL_PORT_CLOCK %s_%sCLK\n' % (crash_pfx, crash_uart))
         # check if we have a UART with a low noise RX pin
         for num, dev in enumerate(serial_list):
             if not dev.startswith('UART') and not dev.startswith('USART'):
@@ -1902,6 +2048,8 @@ INCLUDE common.ld
                 n = int(dev[5:])
             elif dev.startswith('OTG'):
                 n = int(dev[3:])
+            elif dev.startswith('USBHS'):
+                n = int(dev[5:])
             elif dev.startswith('EMPTY'):
                 devlist.append('{}')
                 continue
@@ -1919,7 +2067,7 @@ INCLUDE common.ld
                 have_rts_cts = True
                 f.write('#define HAL_HAVE_RTSCTS_SERIAL%u\n' % num)
 
-            if dev.startswith('OTG2'):
+            if dev.startswith('OTG2') or dev.startswith('USBHS1'):
                 f.write(
                     '#define HAL_%s_CONFIG {(BaseSequentialStream*) &SDU2, 2, true, false, 0, 0, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, UINT8_MAX,' % dev)  # noqa
                 if have_low_noise:
@@ -1928,7 +2076,7 @@ INCLUDE common.ld
                     f.write('}\n')
                 OTG2_index = serial_list.index(dev)
                 self.dual_USB_enabled = True
-            elif dev.startswith('OTG'):
+            elif dev.startswith('OTG') or dev.startswith('USBHS0'):
                 f.write(
                     '#define HAL_%s_CONFIG {(BaseSequentialStream*) &SDU1, 1, true, false, 0, 0, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, UINT8_MAX,' % dev)  # noqa
                 if have_low_noise:
@@ -1943,8 +2091,11 @@ INCLUDE common.ld
                 if self.mcu_series.startswith("STM32F1"):
                     f.write("%s, %s, %s, %s, " % (tx_line, rx_line, rts_line, cts_line))
                 else:
-                    f.write("STM32_%s_RX_DMA_CONFIG, STM32_%s_TX_DMA_CONFIG, %s, %s, %s, %s, " %
-                            (dev, dev, tx_line, rx_line, rts_line, cts_line))
+                    # macro names must match the vendor prefix dma_resolver.py
+                    # uses when it #defines *_RX_DMA_CONFIG/*_TX_DMA_CONFIG
+                    dma_cfg_prefix = 'GD32' if self.mcu_series.startswith("GD32") else 'STM32'
+                    f.write("%s_%s_RX_DMA_CONFIG, %s_%s_TX_DMA_CONFIG, %s, %s, %s, %s, " %
+                            (dma_cfg_prefix, dev, dma_cfg_prefix, dev, tx_line, rx_line, rts_line, cts_line))
 
                 # add inversion pins, if any
                 f.write("%d, " % self.get_gpio_bylabel(dev + "_RXINV"))
@@ -2024,10 +2175,10 @@ INCLUDE common.ld
         have_serial = False
         OTG2_index = None
         for s in serial_list:
-            if s.startswith('OTG2'):
+            if s.startswith('OTG2') or s.startswith('USBHS1'):
                 devlist.append('(BaseChannel *)&SDU2')
                 OTG2_index = serial_list.index(s)
-            elif s.startswith('OTG'):
+            elif s.startswith('OTG') or s.startswith('USBHS0'):
                 devlist.append('(BaseChannel *)&SDU1')
             else:
                 snum = int(s[-1])
@@ -2062,39 +2213,96 @@ INCLUDE common.ld
             self.error("I2C_ORDER invalid")
         devlist = []
 
-        # write out config structures
+        # macro name must match the vendor prefix dma_resolver.py uses when it
+        # #defines *_I2C_I2Cx_RX/TX_DMA_STREAM
+        i2c_dma_pfx = 'GD32' if self.mcu_series.startswith("GD32") else 'STM32'
+        # GD32 numbers I2C peripherals 0-based (I2C0-I2C3); STM32 is 1-based
+        # (I2C1-I2C4).
+        valid_digits = "0123" if self.mcu_series.startswith("GD32") else "1234"
         for dev in i2c_list:
-            if not dev.startswith('I2C') or dev[3] not in "1234":
+            if not dev.startswith('I2C') or dev[3] not in valid_digits:
                 self.error("Bad I2C_ORDER element %s" % dev)
             n = int(dev[3:])
             devlist.append('HAL_I2C%u_CONFIG' % n)
             sda_line = self.make_line('I2C%u_SDA' % n)
             scl_line = self.make_line('I2C%u_SCL' % n)
             f.write('''
-#if defined(STM32_I2C_I2C%u_RX_DMA_STREAM) && defined(STM32_I2C_I2C%u_TX_DMA_STREAM)
-#define HAL_I2C%u_CONFIG { &I2CD%u, %u, STM32_I2C_I2C%u_RX_DMA_STREAM, STM32_I2C_I2C%u_TX_DMA_STREAM, %s, %s }
+#if defined(%s_I2C_I2C%u_RX_DMA_STREAM) && defined(%s_I2C_I2C%u_TX_DMA_STREAM)
+#define HAL_I2C%u_CONFIG { &I2CD%u, %u, %s_I2C_I2C%u_RX_DMA_STREAM, %s_I2C_I2C%u_TX_DMA_STREAM, %s, %s }
 #else
 #define HAL_I2C%u_CONFIG { &I2CD%u, %u, SHARED_DMA_NONE, SHARED_DMA_NONE, %s, %s }
 #endif
 '''
-                    % (n, n, n, n, n, n, n, scl_line, sda_line, n, n, n, scl_line, sda_line))
+                    % (i2c_dma_pfx, n, i2c_dma_pfx, n,
+                       n, n, n, i2c_dma_pfx, n, i2c_dma_pfx, n, scl_line, sda_line,
+                       n, n, n, scl_line, sda_line))
         f.write('\n#define HAL_I2C_DEVICE_LIST %s\n\n' % ','.join(devlist))
 
     def parse_timer(self, str):
-        '''parse timer channel string, i.e TIM8_CH2N'''
-        result = re.match(r'TIM([0-9]*)_CH([1234])(N?)', str)
+        '''parse timer channel string, e.g. TIM8_CH2N (STM32) or TIMER7_MCH1 (GD32)'''
+        is_gd32 = self.mcu_series.startswith("GD32")
+        if is_gd32:
+            # GD32H7 keeps its native datasheet/registry naming: TIMERn
+            # with 0-based channels CH0..CH3 (see gd32_registry.h), and
+            # complementary outputs spelled MCHx rather than STM32's CHxN.
+            result = re.match(r'TIMER([0-9]*)_(M?)CH([0123])$', str)
+            if result:
+                tim = int(result.group(1))
+                chan = int(result.group(3))
+                compl = result.group(2) == 'M'
+        else:
+            result = re.match(r'TIM([0-9]*)_CH([1234])(N?)', str)
+            if result:
+                tim = int(result.group(1))
+                chan = int(result.group(2))
+                compl = result.group(3) == 'N'
         if result:
-            tim = int(result.group(1))
-            chan = int(result.group(2))
-            compl = result.group(3) == 'N'
-            if tim < 1 or tim > 17:
+            if is_gd32:
+                # normalise to the 1-based channel indexing used throughout
+                # write_PWM_config()'s 4-element channel arrays below.
+                chan += 1
+                min_tim, max_tim = 0, 51
+            else:
+                min_tim, max_tim = 1, 17
+            if tim < min_tim or tim > max_tim:
                 self.error("Bad timer number %s in %s" % (tim, str))
             return (tim, chan, compl)
         else:
             self.error("Bad timer definition %s" % str)
 
+    def tim_num(self, t):
+        '''extract the timer instance number from a TIMn/TIMERn type string'''
+        return int(t[5:]) if self.mcu_series.startswith("GD32") else int(t[3:])
+
+    def tim_type_str(self, n):
+        '''return the TIMn/TIMERn instance string used in vendor macro names for timer n'''
+        return ('TIMER%u' % n) if self.mcu_series.startswith("GD32") else ('TIM%u' % n)
+
+    def tim_native_chan(self, chan):
+        '''convert an internal 1-based channel number back to the vendor-native
+        channel number embedded in DMA peripheral keys built from pin labels'''
+        return chan - 1 if self.mcu_series.startswith("GD32") else chan
+
     def write_PWM_config(self, f, ordered_timers):
         '''write PWM config defines'''
+        # GD32H7's PWM/ICU/EICU LLD (LLD/TIMERv1, LLD/TIMER/*.inc),
+        # gd32_registry.h and gd32_isr.h all use the native GD32 datasheet
+        # TIMERn numbering directly (GD32_PWM_USE_TIMERn, PWMDn/ICUDn/
+        # EICUDn, GD32_TIMERn_SUPPRESS_ISR). hwdef.dat for GD32 boards uses
+        # this same TIMERn/CH0..CH3 naming (see parse_timer()), so the timer
+        # instance number needs no +1/-1 translation here - only the channel
+        # number is normalised (parse_timer() already converts GD32's
+        # 0-based CH0..CH3 to 1-based internally). DMA macro names
+        # generated by dma_resolver.py embed whatever prefix word (TIM or
+        # TIMER) and channel number appear in the pin's own label string,
+        # so reconstructing them here goes through tim_type_str()/
+        # tim_native_chan() to match exactly.
+        is_gd32 = self.mcu_series.startswith("GD32")
+        tim_dma_prefix = 'GD32' if is_gd32 else 'STM32'
+        # GD32 timers with a repetition counter/break-input/complementary
+        # outputs (GD32_TIMERx_IS_ADVANCED in gd32_registry.h) that match
+        # STM32 TIM1/TIM8's full 4-channel/4-complementary shape.
+        gd32_advanced_tims = {0, 7}
         rc_in = None
         rc_in_int = None
         alarm = None
@@ -2141,11 +2349,17 @@ INCLUDE common.ld
                     "Bad channel number, only channel 1 and 2 supported for RCIN")
             f.write('// RC input config\n')
             f.write('#define HAL_USE_ICU TRUE\n')
-            f.write('#define STM32_ICU_USE_TIM%u TRUE\n' % n)
-            f.write('#define RCIN_ICU_TIMER ICUD%u\n' % n)
+            if is_gd32:
+                f.write('#define GD32_ICU_USE_TIMER%u TRUE\n' % n)
+                f.write('#define RCIN_ICU_TIMER ICUD%u\n' % n)
+            else:
+                f.write('#define STM32_ICU_USE_TIM%u TRUE\n' % n)
+                f.write('#define RCIN_ICU_TIMER ICUD%u\n' % n)
             f.write('#define RCIN_ICU_CHANNEL ICU_CHANNEL_%u\n' % chan)
-            f.write('#define STM32_RCIN_DMA_STREAM STM32_TIM_TIM%u_CH%u_DMA_STREAM\n' % (n, chan))
-            f.write('#define STM32_RCIN_DMA_CHANNEL STM32_TIM_TIM%u_CH%u_DMA_CHAN\n' % (n, chan))
+            f.write('#define STM32_RCIN_DMA_STREAM %s_TIM_%s_CH%u_DMA_STREAM\n' %
+                    (tim_dma_prefix, self.tim_type_str(n), chan))
+            f.write('#define STM32_RCIN_DMA_CHANNEL %s_TIM_%s_CH%u_DMA_CHAN\n' %
+                    (tim_dma_prefix, self.tim_type_str(n), chan))
             f.write('\n')
 
         if rc_in_int is not None:
@@ -2154,8 +2368,12 @@ INCLUDE common.ld
                 self.error('Complementary channel is not supported for RCININT %s' % rc_in_int.label)
             f.write('// RC input config\n')
             f.write('#define HAL_USE_EICU TRUE\n')
-            f.write('#define STM32_EICU_USE_TIM%u TRUE\n' % n)
-            f.write('#define RCININT_EICU_TIMER EICUD%u\n' % n)
+            if is_gd32:
+                f.write('#define GD32_EICU_USE_TIMER%u TRUE\n' % n)
+                f.write('#define RCININT_EICU_TIMER EICUD%u\n' % n)
+            else:
+                f.write('#define STM32_EICU_USE_TIM%u TRUE\n' % n)
+                f.write('#define RCININT_EICU_TIMER EICUD%u\n' % n)
             f.write('#define RCININT_EICU_CHANNEL EICU_CHANNEL_%u\n' % chan)
             f.write('\n')
 
@@ -2165,8 +2383,12 @@ INCLUDE common.ld
                 self.error("Complementary channel is not supported for ALARM %s" % alarm.label)
             f.write('\n')
             f.write('// Alarm PWM output config\n')
-            f.write('#define STM32_PWM_USE_TIM%u TRUE\n' % n)
-            f.write('#define STM32_TIM%u_SUPPRESS_ISR\n' % n)
+            if is_gd32:
+                f.write('#define GD32_PWM_USE_TIMER%u TRUE\n' % n)
+                f.write('#define GD32_TIMER%u_SUPPRESS_ISR\n' % n)
+            else:
+                f.write('#define STM32_PWM_USE_TIM%u TRUE\n' % n)
+                f.write('#define STM32_TIM%u_SUPPRESS_ISR\n' % n)
 
             chan_mode = [
                 'PWM_OUTPUT_DISABLED', 'PWM_OUTPUT_DISABLED',
@@ -2190,12 +2412,13 @@ INCLUDE common.ld
              {%s, NULL}, \\
              {%s, NULL}  \\
             }, \\
-            0, 0 \\
+            %s \\
           }, \\
           &PWMD%u /* PWMDriver* */ \\
         }\n''' %
                     (chan-1, pwm_clock, period, chan_mode[0],
-                     chan_mode[1], chan_mode[2], chan_mode[3], n))
+                     chan_mode[1], chan_mode[2], chan_mode[3],
+                     '0, 0, 0' if is_gd32 else '0, 0', n))
         else:
             f.write('\n')
             f.write('// No Alarm output pin defined\n')
@@ -2210,19 +2433,23 @@ INCLUDE common.ld
             for t in self.shared_up:
                 f.write('#define HAL_%s_SHARED true\n' % t)
         for t in pwm_timers:
-            n = int(t[3:])
-            f.write('#define STM32_PWM_USE_TIM%u TRUE\n' % n)
-            f.write('#define STM32_TIM%u_SUPPRESS_ISR\n' % n)
+            n = self.tim_num(t)
+            if is_gd32:
+                f.write('#define GD32_PWM_USE_TIMER%u TRUE\n' % n)
+                f.write('#define GD32_TIMER%u_SUPPRESS_ISR\n' % n)
+            else:
+                f.write('#define STM32_PWM_USE_TIM%u TRUE\n' % n)
+                f.write('#define STM32_TIM%u_SUPPRESS_ISR\n' % n)
         f.write('\n')
         f.write('// PWM output config\n')
         groups = []
         # complementary channels require advanced features
-        # which are only available on timers 1 and 8
+        # which are only available on TIM1/TIM8 (STM32) or TIMER0/TIMER7 (GD32)
         need_advanced = False
 
         for t in pwm_timers:
             group = len(groups) + 1
-            n = int(t[3:])
+            n = self.tim_num(t)
             chan_list = [255, 255, 255, 255]
             chan_mode = [
                 'PWM_OUTPUT_DISABLED', 'PWM_OUTPUT_DISABLED',
@@ -2234,6 +2461,9 @@ INCLUDE common.ld
                 if p.type != t:
                     continue
                 (n, chan, compl) = self.parse_timer(p.label)
+                if compl and is_gd32 and n not in gd32_advanced_tims:
+                    # the LLD only sets CCHP.POEN/MCHxMSEL on advanced timers
+                    self.error("Complementary channel %s needs an advanced timer" % p.label)
                 pwm = p.extra_value('PWM', type=int)
                 chan_list[chan - 1] = pwm - 1
                 if compl:
@@ -2243,7 +2473,8 @@ INCLUDE common.ld
                 alt_functions[chan - 1] = p.af
                 pal_lines[chan - 1] = 'PAL_LINE(GPIO%s,%uU)' % (p.port, p.pin)
             groups.append('HAL_PWM_GROUP%u' % group)
-            if n in [1, 8]:
+            is_advanced = n in (gd32_advanced_tims if is_gd32 else [1, 8])
+            if is_advanced:
                 # only the advanced timers do 8MHz clocks
                 need_advanced = True
                 advanced_timer = 'true'
@@ -2253,30 +2484,42 @@ INCLUDE common.ld
             period = 20000 * pwm_clock / 1000000
             hal_icu_def = ''
             hal_icu_cfg = ''
+            tim_str = self.tim_type_str(n)
+            # GD32's PWMConfig has three trailing fields (ctl1, cchp, dmainten),
+            # STM32's has two (cr2, dier)
+            trailing_zeros = '0, 0, 0' if is_gd32 else '0, 0'
             if bidir is not None:
                 hal_icu_cfg = '\n          {'
                 hal_icu_def = '\n'
                 for i in range(1, 5):
+                    native_chan = self.tim_native_chan(i)
                     hal_icu_cfg += '{HAL_IC%u_CH%u_DMA_CONFIG},' % (n, i)
-                    hal_icu_def += '''#if defined(STM32_TIM_TIM%u_CH%u_DMA_STREAM) && defined(STM32_TIM_TIM%u_CH%u_DMA_CHAN)
-# define HAL_IC%u_CH%u_DMA_CONFIG true, STM32_TIM_TIM%u_CH%u_DMA_STREAM, STM32_TIM_TIM%u_CH%u_DMA_CHAN
+                    hal_icu_def += '''#if defined(%s_TIM_%s_CH%u_DMA_STREAM) && defined(%s_TIM_%s_CH%u_DMA_CHAN)
+# define HAL_IC%u_CH%u_DMA_CONFIG true, %s_TIM_%s_CH%u_DMA_STREAM, %s_TIM_%s_CH%u_DMA_CHAN
 #else
 # define HAL_IC%u_CH%u_DMA_CONFIG false, 0, 0
 #endif
-''' % (n, i, n, i, n, i, n, i, n, i, n, i)
+''' % (tim_dma_prefix, tim_str, native_chan, tim_dma_prefix, tim_str, native_chan,
+       n, i,
+       tim_dma_prefix, tim_str, native_chan, tim_dma_prefix, tim_str, native_chan,
+       n, i)
                 if up_shared is not None:
-                    hal_icu_cfg += '}, HAL_TIM%u_UP_SHARED, \\' % n
+                    hal_icu_cfg += '}, HAL_%s_UP_SHARED, \\' % tim_str
                 else:
                     hal_icu_cfg += '}, \\'
 
-            f.write('''#if defined(STM32_TIM_TIM%u_UP_DMA_STREAM) && defined(STM32_TIM_TIM%u_UP_DMA_CHAN)
-# define HAL_PWM%u_DMA_CONFIG true, STM32_TIM_TIM%u_UP_DMA_STREAM, STM32_TIM_TIM%u_UP_DMA_CHAN
+            f.write('''#if defined(%s_TIM_%s_UP_DMA_STREAM) && defined(%s_TIM_%s_UP_DMA_CHAN)
+# define HAL_PWM%u_DMA_CONFIG true, %s_TIM_%s_UP_DMA_STREAM, %s_TIM_%s_UP_DMA_CHAN
 #else
 # define HAL_PWM%u_DMA_CONFIG false, 0, 0
-#endif\n%s''' % (n, n, n, n, n, n, hal_icu_def))
-            f.write('''#if !defined(HAL_TIM%u_UP_SHARED)
-#define HAL_TIM%u_UP_SHARED false
-#endif\n''' % (n, n))
+#endif\n%s''' % (tim_dma_prefix, tim_str, tim_dma_prefix, tim_str,
+       n,
+       tim_dma_prefix, tim_str, tim_dma_prefix, tim_str,
+       n, hal_icu_def))
+            # must match the HAL_<timer>_UP_SHARED name used in hal_icu_cfg/shared_up
+            f.write('''#if !defined(HAL_%s_UP_SHARED)
+#define HAL_%s_UP_SHARED false
+#endif\n''' % (tim_str, tim_str))
             f.write('''#define HAL_PWM_GROUP%u { %s, \\
         {%u, %u, %u, %u}, \\
         /* Group Initial Config */ \\
@@ -2290,7 +2533,7 @@ INCLUDE common.ld
            {%s, NULL}, \\
            {%s, NULL}, \\
            {%s, NULL}  \\
-          }, 0, 0}, &PWMD%u, %u, \\
+          }, %s}, &PWMD%u, %u, \\
           HAL_PWM%u_DMA_CONFIG, \\%s
           { %u, %u, %u, %u }, \\
           { %s, %s, %s, %s }}\n''' %
@@ -2298,33 +2541,53 @@ INCLUDE common.ld
                      chan_list[0], chan_list[1], chan_list[2], chan_list[3],
                      pwm_clock, period,
                      chan_mode[0], chan_mode[1], chan_mode[2], chan_mode[3],
+                     trailing_zeros,
                      n, n, n, hal_icu_cfg,
                      alt_functions[0], alt_functions[1], alt_functions[2], alt_functions[3],
                      pal_lines[0], pal_lines[1], pal_lines[2], pal_lines[3]))
         f.write('#define HAL_PWM_GROUPS %s\n\n' % ','.join(groups))
         if need_advanced:
-            f.write('#define STM32_PWM_USE_ADVANCED TRUE\n')
+            if is_gd32:
+                f.write('#define GD32_PWM_USE_ADVANCED TRUE\n')
+            else:
+                f.write('#define STM32_PWM_USE_ADVANCED TRUE\n')
 
     def write_ADC_config(self, f):
         '''write ADC config defines'''
         f.write('// ADC config\n')
         adc_chans = [[], [], []]
         analogset = {252, 253, 254} # reserved values for VSENSE, VREF and VBAT in H7
+        is_gd32 = self.mcu_series.startswith("GD32")
         for label in self.bylabel:
             p = self.bylabel[label]
             if not p.type.startswith('ADC'):
                 continue
-            if p.type.startswith('ADC1'):
-                index = 0
-                chan = self.get_ADC1_chan(self.mcu_type, p.portpin)
-            elif p.type.startswith('ADC2'):
-                index = 1
-                chan = self.get_ADC2_chan(self.mcu_type, p.portpin)
-            elif p.type.startswith('ADC3'):
-                index = 2
-                chan = self.get_ADC3_chan(self.mcu_type, p.portpin)
+            if is_gd32:
+                # GD32 uses 0-based ADC naming (ADC0/ADC1/ADC2)
+                if p.type.startswith('ADC0'):
+                    index = 0
+                    chan = self.get_ADC0_chan(self.mcu_type, p.portpin)
+                elif p.type.startswith('ADC1'):
+                    index = 1
+                    chan = self.get_ADC1_chan(self.mcu_type, p.portpin)
+                elif p.type.startswith('ADC2'):
+                    index = 2
+                    chan = self.get_ADC2_chan(self.mcu_type, p.portpin)
+                else:
+                    self.error("Unknown ADC type %s" % p.type)
             else:
-                self.error("Unknown ADC type %s" % p.type)
+                # STM32 uses 1-based ADC naming (ADC1/ADC2/ADC3)
+                if p.type.startswith('ADC1'):
+                    index = 0
+                    chan = self.get_ADC1_chan(self.mcu_type, p.portpin)
+                elif p.type.startswith('ADC2'):
+                    index = 1
+                    chan = self.get_ADC2_chan(self.mcu_type, p.portpin)
+                elif p.type.startswith('ADC3'):
+                    index = 2
+                    chan = self.get_ADC3_chan(self.mcu_type, p.portpin)
+                else:
+                    self.error("Unknown ADC type %s" % p.type)
             scale = p.extra_value('SCALE', default=None)
             analog = p.extra_value('ANALOG', type=int, default=chan) # default to ADC channel if not specified
             if analog in analogset:
@@ -2342,7 +2605,9 @@ INCLUDE common.ld
         for index in range(3):
             adc_chans[index] = sorted(adc_chans[index])
 
-        if len(adc_chans[1]) > 0:
+        # GD32's ADC cell has no dual/interleaved mode, the three units are
+        # fully independent so no channel padding or jumbling is needed.
+        if len(adc_chans[1]) > 0 and not is_gd32:
             # ensure ADC1 and ADC2 are of same size
             # add dummy channels that are not already in adc_chans[1]
             for chan in [c[0] for c in adc_chans[0]]:
@@ -2367,6 +2632,14 @@ INCLUDE common.ld
         if vdd[-1] == 'U':
             vdd = vdd[:-1]
         vdd = float(vdd) * 0.01
+        if is_gd32 and len(adc_chans[0]) == 0 and len(adc_chans[1]) == 0 and len(adc_chans[2]) == 0:
+            # GD32's ADC LLD errors out if HAL_USE_ADC is on with no unit assigned
+            f.write('#define HAL_USE_ADC FALSE\n\n')
+            return
+
+        if is_gd32 and len(adc_chans[0]) > 0:
+            # GD32's ADC LLD has no mcuconf.h defaults to fall back on
+            f.write('#define GD32_ADC_USE_ADC0 TRUE\n')
         f.write('#define HAL_ANALOG_PINS \\\n')
         for (chan, analog, scale, label, portpin) in adc_chans[0]:
             scale_str = '%.2f/4096' % vdd
@@ -2376,9 +2649,12 @@ INCLUDE common.ld
                     (chan, analog, scale_str,  portpin, label))
         f.write('\n\n')
         if len(adc_chans[1]) > 0:
-            f.write('#define STM32_ADC_SAMPLES_SIZE 32\n')
-            f.write('#define ADC12_CCR_DUAL ADC_CCR_DUAL_REG_INTERL\n')
-            f.write('#define STM32_ADC_DUAL_MODE TRUE\n')
+            if is_gd32:
+                f.write('#define GD32_ADC_USE_ADC1 TRUE\n')
+            else:
+                f.write('#define STM32_ADC_SAMPLES_SIZE 32\n')
+                f.write('#define ADC12_CCR_DUAL ADC_CCR_DUAL_REG_INTERL\n')
+                f.write('#define STM32_ADC_DUAL_MODE TRUE\n')
             f.write('#define HAL_ANALOG2_PINS \\\n')
             for (chan, analog, scale, label, portpin) in adc_chans[1]:
                 scale_str = '%.2f/4096' % vdd
@@ -2388,7 +2664,7 @@ INCLUDE common.ld
                         (chan, analog, scale_str, portpin, label))
             f.write('\n\n')
         if len(adc_chans[2]) > 0:
-            f.write('#define STM32_ADC_USE_ADC3 TRUE\n')
+            f.write('#define %s TRUE\n' % ('GD32_ADC_USE_ADC2' if is_gd32 else 'STM32_ADC_USE_ADC3'))
             f.write('#define HAL_ANALOG3_PINS \\\n')
             for (chan, analog, scale, label, portpin) in adc_chans[2]:
                 scale_str = '%.2f/4096' % vdd
@@ -2520,16 +2796,21 @@ Please run: Tools/scripts/build_bootloaders.py %s
     def write_peripheral_enable(self, f):
         '''write peripheral enable lines'''
         f.write('// peripherals enabled\n')
+        # GD32 LLDs check GD32_*_USE_* switches, not the STM32_*_USE_* ones.
+        is_gd32 = self.mcu_series.startswith("GD32")
+        serial_pfx = 'GD32_SERIAL_USE_' if is_gd32 else 'STM32_SERIAL_USE_'
+        spi_pfx = 'GD32_SPI_USE_' if is_gd32 else 'STM32_SPI_USE_'
+        i2c_pfx = 'GD32_I2C_USE_' if is_gd32 else 'STM32_I2C_USE_'
         for type in sorted(list(self.bytype.keys()) + list(self.alttype.keys())):
             if type.startswith('USART') or type.startswith('UART'):
-                dstr = 'STM32_SERIAL_USE_%-6s' % type
+                dstr = '%s%-6s' % (serial_pfx, type)
                 f.write('#ifndef %s\n' % dstr)
                 f.write('#define %s TRUE\n' % dstr)
                 f.write('#endif\n')
             if type.startswith('SPI'):
-                f.write('#define STM32_SPI_USE_%s                  TRUE\n' % type)
+                f.write('#define %s%s                  TRUE\n' % (spi_pfx, type))
             if type.startswith('I2C'):
-                f.write('#define STM32_I2C_USE_%s                  TRUE\n' % type)
+                f.write('#define %s%s                  TRUE\n' % (i2c_pfx, type))
             if type.startswith('QUADSPI'):
                 f.write('#define STM32_WSPI_USE_%s                 TRUE\n' % type)
             if type.startswith('OCTOSPI'):
@@ -2559,11 +2840,20 @@ Please run: Tools/scripts/build_bootloaders.py %s
         if len(self.altmap.keys()) == 0:
             # no alt configs
             return
-        f.write('''
+        if self.mcu_series.startswith("GD32"):
+            # the GD32 PAL LLD only has named OSPEED levels, same bits 4:3
+            f.write('''
+/* alternative configurations */
+#define PAL_GD32_SPEED(n)  ((n&3U)<<3U)
+#define PAL_GD32_HIGH      0x8000U
+''')
+        else:
+            f.write('''
 /* alternative configurations */
 #define PAL_STM32_SPEED(n) ((n&3U)<<3U)
 #define PAL_STM32_HIGH     0x8000U
-
+''')
+        f.write('''
 #define HAL_PIN_ALT_CONFIG { \\
 ''')
         for alt in sorted(self.altmap.keys()):
@@ -2665,6 +2955,9 @@ Please run: Tools/scripts/build_bootloaders.py %s
         if self.mcu_series.startswith("STM32H7"):
             # add in ADC3 on H7 to get MCU temperature and reference voltage
             self.periph_list.append('ADC3')
+        elif self.mcu_series.startswith("GD32H7"):
+            # add in ADC2 on GD32H7 to get MCU temperature and reference voltage
+            self.periph_list.append('ADC2')
 
         if self.get_config('DMA_NOMAP', required=False) is not None:
             dma_unassigned, ordered_timers = [], []
@@ -2713,6 +3006,32 @@ Please run: Tools/scripts/build_bootloaders.py %s
 #define PIN_PULLUP(n)                 (1U << (((n) & 15)))
 #define PIN_PULLDOWN(n)               (0U << (((n) & 15)))
 #define PIN_UNDEFINED(n)                PIN_INPUT_PUD(n)
+''')
+        elif self.mcu_series.startswith('GD32'):
+            f.write('''
+/*
+* I/O ports initial setup, this configuration is established soon after reset
+* in the initialization code.
+* Please refer to the GD32 Reference Manual for details. Bit layout matches
+* the vendor-generated modules/ChibiOS/os/hal/boards/GD32H759I_EVAL/board.h.
+*/
+#define PIN_MODE_INPUT(n)           (0U << ((n) * 2U))
+#define PIN_MODE_OUTPUT(n)          (1U << ((n) * 2U))
+#define PIN_MODE_ALTERNATE(n)       (2U << ((n) * 2U))
+#define PIN_MODE_ANALOG(n)          (3U << ((n) * 2U))
+#define PIN_ODR_LOW(n)              (0U << (n))
+#define PIN_ODR_HIGH(n)             (1U << (n))
+#define PIN_OTYPE_PUSHPULL(n)       (0U << (n))
+#define PIN_OTYPE_OPENDRAIN(n)      (1U << (n))
+#define PIN_OSPEED_LOWEST(n)        (0U << ((n) * 2U))
+#define PIN_OSPEED_MID1(n)          (1U << ((n) * 2U))
+#define PIN_OSPEED_MID2(n)          (2U << ((n) * 2U))
+#define PIN_OSPEED_HIGHEST(n)       (3U << ((n) * 2U))
+#define PIN_PUPDR_FLOATING(n)       (0U << ((n) * 2U))
+#define PIN_PUPDR_PULLUP(n)         (1U << ((n) * 2U))
+#define PIN_PUPDR_PULLDOWN(n)       (2U << ((n) * 2U))
+#define PIN_AFIO_AF(n, v)           ((v) << (((n) % 8U) * 4U))
+
 ''')
         else:
             f.write('''
@@ -2839,13 +3158,15 @@ Please run: Tools/scripts/build_bootloaders.py %s
             if type.startswith('ADC'):
                 peripherals.append(type)
             if type.startswith('SDIO') or type.startswith('SDMMC'):
-                if not self.mcu_series.startswith("STM32H7"):
+                if not self.mcu_series.startswith("STM32H7") and not self.mcu_series.startswith("GD32"):
                     peripherals.append(type)
             if type.startswith('TIM'):
                 if p.has_extra('RCIN'):
                     label = p.label
                     if label[-1] == 'N':
                         label = label[:-1]
+                    # GD32 complementary TIMERn_MCHx shares the TIMERn_CHx DMA request
+                    label = label.replace('_MCH', '_CH')
                     peripherals.append(label)
                     # RCIN DMA channel cannot be shared as it is running all the time
                     self.dma_noshare.append(label)
@@ -2952,9 +3273,12 @@ Please run: Tools/scripts/build_bootloaders.py %s
 
     def valid_type(self, ptype, label):
         '''check type of a pin line is valid'''
+        # GD32 timers keep their native GD32H7 datasheet name (TIMERn),
+        # matching parse_timer()'s TIMER-prefix regex for this vendor.
+        tim_word = 'TIMER' if self.mcu_series.startswith("GD32") else 'TIM'
         patterns = [
-            r'INPUT', r'OUTPUT', r'TIM\d+', r'USART\d+', r'UART\d+', r'ADC\d+',
-            r'SPI\d+', r'OTG\d+', r'SWD', r'CAN\d?', r'I2C\d+', r'CS',
+            r'INPUT', r'OUTPUT', tim_word + r'\d+', r'USART\d+', r'UART\d+', r'ADC\d+',
+            r'SPI\d+', r'OTG\d+', r'USBHS\d+', r'SWD', r'CAN\d?', r'I2C\d+', r'CS',
             r'SDMMC\d+', r'SDIO', r'QUADSPI\d', r'OCTOSPI\d', r'ETH\d', r'RCC',
         ]
         matches = False
@@ -2965,8 +3289,8 @@ Please run: Tools/scripts/build_bootloaders.py %s
         if not matches:
             return False
         # special checks for common errors
-        m1 = re.match(r'TIM(\d+)', ptype)
-        m2 = re.match(r'TIM(\d+)_CH\d+', label)
+        m1 = re.match(tim_word + r'(\d+)', ptype)
+        m2 = re.match(tim_word + (r'(\d+)_M?CH\d+' if tim_word == 'TIMER' else r'(\d+)_CH\d+'), label)
         if (m1 and not m2) or (m2 and not m1) or (m1 and m1.group(1) != m2.group(1)):
             '''timer numbers need to match'''
             return False
@@ -3012,7 +3336,7 @@ Please run: Tools/scripts/build_bootloaders.py %s
             if not self.valid_type(type, label):
                 self.error("bad type on line: %s" % a)
 
-            p = self.generic_pin(port, pin, label, type, extra, self.mcu_type, self.mcu_series, self.get_ADC1_chan, self.get_ADC2_chan, self.get_ADC3_chan, self.af_labels)  # noqa
+            p = self.generic_pin(port, pin, label, type, extra, self.mcu_type, self.mcu_series, self.get_ADC0_chan, self.get_ADC1_chan, self.get_ADC2_chan, self.get_ADC3_chan, self.af_labels)  # noqa
             af = self.get_alt_function(self.mcu_type, a[0], label)
             if af is not None:
                 p.af = af
@@ -3108,7 +3432,7 @@ Please run: Tools/scripts/build_bootloaders.py %s
                     if pin.type == u or pin.label == u or pin.portpin == u:
                         if pin.label is not None:
                             self.bylabel.pop(pin.label, '')
-                        self.portmap[pin.port][pin.pin] = self.generic_pin(pin.port, pin.pin, None, 'INPUT', [], self.mcu_type, self.mcu_series, self.get_ADC1_chan, self.get_ADC2_chan, self.get_ADC3_chan, self.af_labels)  # noqa
+                        self.portmap[pin.port][pin.pin] = self.generic_pin(pin.port, pin.pin, None, 'INPUT', [], self.mcu_type, self.mcu_series, self.get_ADC0_chan, self.get_ADC1_chan, self.get_ADC2_chan, self.get_ADC3_chan, self.af_labels)  # noqa
                         continue
                     newpins.append(pin)
                 self.allpins = newpins

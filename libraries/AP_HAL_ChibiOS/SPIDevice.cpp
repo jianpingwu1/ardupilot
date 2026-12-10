@@ -45,6 +45,19 @@ extern const AP_HAL::HAL& hal;
 #define SPI5_CLOCK  STM32_SPI5CLK
 #define SPI6_CLOCK  STM32_SPI6CLK
 
+#elif defined(GD32H7)
+#define SPIDEV_MODE0    0
+#define SPIDEV_MODE1    SPI_CFG1_CKPH
+#define SPIDEV_MODE2    SPI_CFG1_CKPL
+#define SPIDEV_MODE3    SPI_CFG1_CKPL | SPI_CFG1_CKPH
+
+#define SPI1_CLOCK  GD32_SPI0CLK
+#define SPI2_CLOCK  GD32_SPI1CLK
+#define SPI3_CLOCK  GD32_SPI2CLK
+#define SPI4_CLOCK  GD32_SPI3CLK
+#define SPI5_CLOCK  GD32_SPI4CLK
+#define SPI6_CLOCK  GD32_SPI5CLK
+
 #else // F4 and F7
 #define SPIDEV_MODE0    0
 #define SPIDEV_MODE1    SPI_CR1_CPHA
@@ -260,9 +273,15 @@ bool SPIDevice::clock_pulse(uint32_t n)
 uint32_t SPIDevice::derive_freq_flag_bus(uint8_t busid, uint32_t _frequency)
 {
     uint32_t spi_clock_freq = SPI1_CLOCK;
+#if defined(GD32H7)
+    if (uint8_t(busid) < ARRAY_SIZE(bus_clocks)) {
+        spi_clock_freq = bus_clocks[busid] / 2;
+    }
+#else
     if (busid > 0 && uint8_t(busid-1) < ARRAY_SIZE(bus_clocks)) {
         spi_clock_freq = bus_clocks[busid-1] / 2;
     }
+#endif
 
     // find first divisor that brings us below the desired SPI clock
     uint32_t i = 0;
@@ -276,6 +295,10 @@ uint32_t SPIDevice::derive_freq_flag_bus(uint8_t busid, uint32_t _frequency)
     // scaling
 #if defined(STM32H7)
     return (i * SPI_CFG1_MBR_0) | SPI_CFG1_DSIZE_VALUE(7); // 8 bit transfers
+#elif defined(GD32H7)
+    // SPI_CFG0_PSC (master clock prescaler) and SPI_CFG0_DZ (data size,
+    // value = bits-1), 8 bit transfers.
+    return SPI_CFG0_PSC_VALUE(i) | SPI_CFG0_DZ_VALUE(7);
 #else
     return i * SPI_CR1_BR_0;
 #endif
@@ -420,6 +443,16 @@ bool SPIDevice::acquire_bus(bool set, bool skip_cs)
         if (bus.spicfg.dummyrx == nullptr) {
             bus.spicfg.dummyrx = (uint32_t *)malloc_dma(4);
         }
+#elif defined(GD32H7)
+        bus.spicfg.cfg0 = freq_flag;
+        bus.spicfg.cfg1 = device_desc.mode;
+        if (bus.spicfg.dummytx == nullptr) {
+            bus.spicfg.dummytx = (uint32_t *)malloc_dma(4);
+            memset(bus.spicfg.dummytx, 0xFF, 4);
+        }
+        if (bus.spicfg.dummyrx == nullptr) {
+            bus.spicfg.dummyrx = (uint32_t *)malloc_dma(4);
+        }
 #else
         bus.spicfg.cr1 = (uint16_t)(freq_flag | device_desc.mode);
         bus.spicfg.cr2 = 0;
@@ -533,6 +566,8 @@ void SPIDevice::test_clock_freq(void)
         // use a clock divisor of 256 for maximum resolution
 #if defined(STM32H7)
         spicfg.cfg1 = derive_freq_flag_bus(spi_devices[i].busid, target_freq);
+#elif defined(GD32H7)
+        spicfg.cfg0 = derive_freq_flag_bus(spi_devices[i].busid, target_freq);
 #else
         spicfg.cr1 = derive_freq_flag_bus(spi_devices[i].busid, target_freq);
 #endif

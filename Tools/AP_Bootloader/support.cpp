@@ -18,6 +18,7 @@
 #include "mcu_h7.h"
 #include "mcu_g4.h"
 #include "mcu_l4.h"
+#include "mcu_gd32h73x_75x.h"
 
 // optional uprintf() code for debug
 // #define BOOTLOADER_DEBUG SD1
@@ -245,7 +246,12 @@ bool flash_write_buffer(uint32_t address, const uint32_t *v, uint8_t nwords)
 
 uint32_t get_mcu_id(void)
 {
+#if defined(GD32H7)
+    // GD32H73x/75x DBG_ID register, see gd32h73x_75x_dbg.h
+    return DBG_ID;
+#else
     return *(uint32_t *)DBGMCU_BASE;
+#endif
 }
 
 #define REVID_MASK	0xFFFF0000
@@ -253,7 +259,11 @@ uint32_t get_mcu_id(void)
 
 uint32_t get_mcu_desc(uint32_t max, uint8_t *revstr)
 {
+#if defined(GD32H7)
+    uint32_t idcode = DBG_ID;
+#else
     uint32_t idcode = (*(uint32_t *)DBGMCU_BASE);
+#endif
     int32_t mcuid = idcode & DEVID_MASK;
     uint16_t revid = ((idcode & REVID_MASK) >> 16);
 
@@ -578,7 +588,11 @@ static void usb_printf(const char *fmt, ...)
  */
 static void check_ecc_flash_region(uint16_t start_page, uint16_t num_pages_chk)
 {
+#if defined(GD32H7)
+    auto *dma = dmaStreamAlloc(GD32_DMA_STREAM_ID(0, 1), 0, nullptr, nullptr);
+#elif defined(STM32H7)
     auto *dma = dmaStreamAlloc(STM32_DMA_STREAM_ID(1, 1), 0, nullptr, nullptr);
+#endif
 
     uint32_t *buf = (uint32_t*)malloc_dma(ECC_CHECK_CHUNK_SIZE);
 
@@ -589,15 +603,25 @@ static void check_ecc_flash_region(uint16_t start_page, uint16_t num_pages_chk)
 
     // clear any single or double bit ECC errors that may be already set
     // from bootup
+#if defined(GD32H7)
+    FMC_STAT = FMC_STAT_ECCCOR | FMC_STAT_ECCDET;
+#elif defined(STM32H7)
     FLASH->CCR1 |= FLASH_CCR_CLR_DBECCERR | FLASH_CCR_CLR_SNECCERR;
 #if BOARD_FLASH_SIZE > 1024
     FLASH->CCR2 |= FLASH_CCR_CLR_DBECCERR | FLASH_CCR_CLR_SNECCERR;
 #endif
-    
+#endif
+
     uint32_t page_size = stm32_flash_getpagesize(start_page);
     uint32_t ofs = page_size * start_page;
     uint32_t ofs_hwm = page_size * (start_page + num_pages_chk);
     while (ofs < ofs_hwm) {
+#if defined(GD32H7)
+        // GD32H7 reports 2-bit errors in FMC_STAT.
+        if (FMC_STAT & FMC_STAT_ECCDET) {
+            break;
+        }
+#elif defined(STM32H7)
         if (FLASH->SR1 & (FLASH_SR_DBECCERR)) {
             break;
         }
@@ -606,9 +630,15 @@ static void check_ecc_flash_region(uint16_t start_page, uint16_t num_pages_chk)
             break;
         }
 #endif
+#endif
         dmaStartMemCopy(dma,
+#if defined(GD32H7)
+                        GD32_DMA_CTL_PRIO(0) | GD32_DMA_CTL_PWIDTH_BYTE |
+                        GD32_DMA_CTL_MWIDTH_BYTE,
+#elif defined(STM32H7)
                         STM32_DMA_CR_PL(0) | STM32_DMA_CR_PSIZE_BYTE |
                         STM32_DMA_CR_MSIZE_BYTE,
+#endif
                         ofs+(uint8_t*)FLASH_BASE, buf, ECC_CHECK_CHUNK_SIZE);
         dmaWaitCompletion(dma);
         ofs += ECC_CHECK_CHUNK_SIZE;
@@ -616,8 +646,12 @@ static void check_ecc_flash_region(uint16_t start_page, uint16_t num_pages_chk)
 
     if (ofs < ofs_hwm) {
 #if ECC_CHECK_DEBUG
+#if defined(GD32H7)
+        const uint32_t stat = FMC_STAT;
+#elif defined(STM32H7)
         const uint32_t SR1 = FLASH->SR1;
         const uint32_t SR2 = FLASH->SR2;
+#endif
 #endif
 
         // clear the fault
@@ -630,7 +664,12 @@ static void check_ecc_flash_region(uint16_t start_page, uint16_t num_pages_chk)
         init_uarts();
 
         while (true) {
+#if defined(GD32H7)
+            usb_printf("ECC error! ofs=0x%08x FMC_STAT=0x%08x ECCADDR=0x%08x\r\n",
+                       unsigned(ofs), unsigned(stat), unsigned(FMC_ECCADDR));
+#elif defined(STM32H7)
             usb_printf("ECC error! ofs=0x%08x SR1=0x%08x SR2=0x%08x\r\n", unsigned(ofs), unsigned(SR1), unsigned(SR2));
+#endif
             thread_sleep_ms(1000);
         }
 #endif
@@ -646,9 +685,13 @@ static void check_ecc_flash_region(uint16_t start_page, uint16_t num_pages_chk)
     free(buf);
 
     // clear any single or double bit ECC errors
+#if defined(GD32H7)
+    FMC_STAT = FMC_STAT_ECCCOR | FMC_STAT_ECCDET;
+#elif defined(STM32H7)
     FLASH->CCR1 |= FLASH_CCR_CLR_DBECCERR | FLASH_CCR_CLR_SNECCERR;
 #if BOARD_FLASH_SIZE > 1024
     FLASH->CCR2 |= FLASH_CCR_CLR_DBECCERR | FLASH_CCR_CLR_SNECCERR;
+#endif
 #endif
 }
 
@@ -661,7 +704,11 @@ void check_ecc_errors(void)
 
 #ifdef STORAGE_FLASH_START_PAGE
     // now check the parameter storage area if its in flash
+#ifdef STORAGE_FLASH_NUM_PAGES
+    check_ecc_flash_region(STORAGE_FLASH_START_PAGE, STORAGE_FLASH_NUM_PAGES);
+#else
     check_ecc_flash_region(STORAGE_FLASH_START_PAGE, 2);
+#endif
 #endif
 
     __enable_fault_irq();

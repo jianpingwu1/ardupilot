@@ -17,11 +17,70 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(GD32H7)
+#include <gd32_dma.h>
+#else
 #include <stm32_dma.h>
+#endif
 #include <hrt.h>
 
 static int64_t utc_time_offset;
 
+#if defined(GD32H7)
+/*
+  setup the timer capture digital filter for a channel
+ */
+void gd32_timer_set_input_filter(uint32_t tim, uint8_t channel, uint8_t filter_mode)
+{
+    switch (channel) {
+    case 0:
+        TIMER_CHCTL0(tim) |= ((uint32_t)filter_mode << 4) & TIMER_CHCTL0_CH0CAPFLT;
+        break;
+    case 1:
+        TIMER_CHCTL0(tim) |= ((uint32_t)filter_mode << 12) & TIMER_CHCTL0_CH1CAPFLT;
+        break;
+    case 2:
+        TIMER_CHCTL1(tim) |= ((uint32_t)filter_mode << 4) & TIMER_CHCTL1_CH2CAPFLT;
+        break;
+    case 3:
+        TIMER_CHCTL1(tim) |= ((uint32_t)filter_mode << 12) & TIMER_CHCTL1_CH3CAPFLT;
+        break;
+    }
+}
+
+/*
+  CHxMS has an extra high bit (bit30/31), clear it with the full vendor mask.
+ */
+void gd32_timer_set_channel_input(uint32_t tim, uint8_t channel, uint8_t input_source)
+{
+    switch (channel) {
+    case 0:
+        TIMER_CHCTL2(tim) &= ~TIMER_CHCTL2_CH0EN;
+        TIMER_CHCTL0(tim) = (TIMER_CHCTL0(tim) & ~TIMER_CHCTL0_CH0MS) |
+                            GD32_TIMER_CHCTL0_CH0MS(input_source);
+        TIMER_CHCTL2(tim) |= TIMER_CHCTL2_CH0EN;
+        break;
+    case 1:
+        TIMER_CHCTL2(tim) &= ~TIMER_CHCTL2_CH1EN;
+        TIMER_CHCTL0(tim) = (TIMER_CHCTL0(tim) & ~TIMER_CHCTL0_CH1MS) |
+                            GD32_TIMER_CHCTL0_CH1MS(input_source);
+        TIMER_CHCTL2(tim) |= TIMER_CHCTL2_CH1EN;
+        break;
+    case 2:
+        TIMER_CHCTL2(tim) &= ~TIMER_CHCTL2_CH2EN;
+        TIMER_CHCTL1(tim) = (TIMER_CHCTL1(tim) & ~TIMER_CHCTL1_CH2MS) |
+                            GD32_TIMER_CHCTL1_CH2MS(input_source);
+        TIMER_CHCTL2(tim) |= TIMER_CHCTL2_CH2EN;
+        break;
+    case 3:
+        TIMER_CHCTL2(tim) &= ~TIMER_CHCTL2_CH3EN;
+        TIMER_CHCTL1(tim) = (TIMER_CHCTL1(tim) & ~TIMER_CHCTL1_CH3MS) |
+                            GD32_TIMER_CHCTL1_CH3MS(input_source);
+        TIMER_CHCTL2(tim) |= TIMER_CHCTL2_CH3EN;
+        break;
+    }
+}
+#else
 /*
   setup the timer capture digital filter for a channel
  */
@@ -45,7 +104,7 @@ void stm32_timer_set_input_filter(stm32_tim_t *tim, uint8_t channel, uint8_t fil
 
 /*
   set the input source of a timer channel
- */    
+ */
 void stm32_timer_set_channel_input(stm32_tim_t *tim, uint8_t channel, uint8_t input_source)
 {
     switch (channel) {
@@ -75,6 +134,7 @@ void stm32_timer_set_channel_input(stm32_tim_t *tim, uint8_t channel, uint8_t in
             break;
     }
 }
+#endif // GD32H7
 
 #if CH_DBG_ENABLE_STACK_CHECK == TRUE && !defined(HAL_BOOTLOADER_BUILD)
 void show_stack_usage(void)
@@ -196,7 +256,7 @@ uint32_t get_fattime()
     struct utc_tm tm;
 
     parse_utc_seconds(utc_sec, &tm);
-    
+
     uint32_t fattime;
 
     fattime  = tm.tm_sec  >> 1U;
@@ -205,7 +265,7 @@ uint32_t get_fattime()
     fattime |= tm.tm_mday << 16U;
     fattime |= (tm.tm_mon+1)  << 21U;
     fattime |= (uint32_t)((tm.tm_year-80) << 25U);
-    
+
     return fattime;
 }
 
@@ -221,6 +281,8 @@ void get_rtc_backup(uint8_t idx, uint32_t *v, uint8_t n)
         *v++ = (dr[n/2]&0xFFFF) | (dr[n/2+1]<<16);
 #elif defined(STM32G4)
         *v++ = ((__IO uint32_t *)&TAMP->BKP0R)[idx++];
+#elif defined(GD32H7)
+        *v++ = ((__IO uint32_t *)&RTC_BKP0)[idx++];
 #else
         *v++ = ((__IO uint32_t *)&RTC->BKP0R)[idx++];
 #endif
@@ -230,7 +292,14 @@ void get_rtc_backup(uint8_t idx, uint32_t *v, uint8_t n)
 // set n RTC backup registers starting at given idx
 void set_rtc_backup(uint8_t idx, const uint32_t *v, uint8_t n)
 {
-#if !defined(STM32F1)
+#if defined(GD32H7)
+    if ((RCU_BDCTL & RCU_BDCTL_RTCEN) == 0) {
+        RCU_BDCTL = (RCU_BDCTL & ~RCU_BDCTL_RTCSRC);
+        RCU_BDCTL |= GD32_RTCSRC;
+        RCU_BDCTL |= RCU_BDCTL_RTCEN;
+    }
+    PMU_CTL0 |= PMU_CTL0_BKPWEN;
+#elif !defined(STM32F1)
     if ((RCC->BDCR & RCC_BDCR_RTCEN) == 0) {
         RCC->BDCR |= STM32_RTCSEL;
         RCC->BDCR |= RCC_BDCR_RTCEN;
@@ -249,6 +318,8 @@ void set_rtc_backup(uint8_t idx, const uint32_t *v, uint8_t n)
         dr[n/2+1] = (*v) >> 16;
 #elif defined(STM32G4)
         ((__IO uint32_t *)&TAMP->BKP0R)[idx++] = *v++;
+#elif defined(GD32H7)
+        ((__IO uint32_t *)&RTC_BKP0)[idx++] = *v++;
 #else
         ((__IO uint32_t *)&RTC->BKP0R)[idx++] = *v++;
 #endif
@@ -350,7 +421,7 @@ void peripheral_power_enable(void)
 #endif
 }
 
-#if defined(STM32F7) || defined(STM32H7) || defined(STM32F4) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
+#if defined(STM32F7) || defined(STM32H7) || defined(STM32F4) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS) || defined(GD32H7)
 /*
   read mode of a pin. This allows a pin config to be read, changed and
   then written back
@@ -360,6 +431,18 @@ iomode_t palReadLineMode(ioline_t line)
     ioportid_t port = PAL_PORT(line);
     uint8_t pad = PAL_PAD(line);
     iomode_t ret = 0;
+#if defined(GD32H7)
+    // GD32's GPIO configuration.
+    ret |= (GPIO_CTL(port) >> (pad*2)) & 0x3;
+    ret |= ((GPIO_OMODE(port) >> pad)&1) << 2;
+    ret |= ((GPIO_OSPD(port) >> (pad*2))&3) << 3;
+    ret |= ((GPIO_PUD(port) >> (pad*2))&3) << 5;
+    if (pad < 8) {
+        ret |= ((GPIO_AFSEL0(port) >> (pad*4))&0xF) << 7;
+    } else {
+        ret |= ((GPIO_AFSEL1(port) >> ((pad-8)*4))&0xF) << 7;
+    }
+#else
     ret |= (port->MODER >> (pad*2)) & 0x3;
     ret |= ((port->OTYPER >> pad)&1) << 2;
     ret |= ((port->OSPEEDR >> (pad*2))&3) << 3;
@@ -369,6 +452,7 @@ iomode_t palReadLineMode(ioline_t line)
     } else {
         ret |= ((port->AFRH >> ((pad-8)*4))&0xF) << 7;
     }
+#endif
     return ret;
 }
 
@@ -379,10 +463,14 @@ void palLineSetPushPull(ioline_t line, enum PalPushPull pp)
 {
     ioportid_t port = PAL_PORT(line);
     uint8_t pad = PAL_PAD(line);
+#if defined(GD32H7)
+    GPIO_PUD(port) = (GPIO_PUD(port) & ~(3<<(pad*2))) | (pp<<(pad*2));
+#else
     port->PUPDR = (port->PUPDR & ~(3<<(pad*2))) | (pp<<(pad*2));
+#endif
 }
 
-#endif // F7, H7, F4
+#endif // F7, H7, F4, GD32H7
 
 void stm32_cacheBufferInvalidate(const void *p, size_t size)
 {

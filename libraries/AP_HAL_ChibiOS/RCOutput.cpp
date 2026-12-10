@@ -14,7 +14,7 @@
  *
  * Code by Andrew Tridgell and Siddharth Bharat Purohit
  * Bi-directional dshot based on Betaflight, code by Andy Piper and Siddharth Bharat Purohit
- * 
+ *
  * There really is no dshot reference. For information try these resources:
  * https://brushlesswhoop.com/dshot-and-bidirectional-dshot/
  * https://blck.mn/2016/11/dshot-the-new-kid-on-the-block/
@@ -1017,8 +1017,13 @@ bool RCOutput::setup_group_DMA(pwm_group &group, uint32_t bitrate, uint32_t bit_
     const uint32_t freq = group.pwm_drv->clock / (prescaler + 1);
     // PSC is calculated by ChibiOS as (pwm_drv.clock / pwm_cfg.frequency) - 1;
     group.pwm_cfg.frequency = freq;
+#if defined(GD32H7)
+    group.pwm_cfg.dmainten = TIMER_DMAINTEN_UPDEN;
+    group.pwm_cfg.ctl1 = 0;
+#else
     group.pwm_cfg.dier = TIM_DIER_UDE;
     group.pwm_cfg.cr2 = 0;
+#endif
     group.bit_width_mul = (freq + (target_frequency/2)) / target_frequency;
     // ARR is calculated by ChibiOS as pwm_cfg.period -1
     group.pwm_cfg.period = bit_width * group.bit_width_mul;
@@ -1400,7 +1405,11 @@ void RCOutput::trigger_groups()
             const uint8_t i = &group - pwm_group_list;
             if (trigger_groupmask & (1U<<i)) {
                 // this triggers pulse output for a channel group
+#if defined(GD32H7)
+                TIMER_SWEVG(group.pwm_drv->tim) = TIMER_SWEVG_UPG;
+#else
                 group.pwm_drv->tim->EGR = STM32_TIM_EGR_UG;
+#endif
             }
         }
     }
@@ -1796,12 +1805,20 @@ void RCOutput::send_pulses_DMAR(pwm_group &group, uint32_t buffer_length)
 #if STM32_DMA_SUPPORTS_DMAMUX
     dmaSetRequestSource(group.dma, group.dma_up_channel);
 #endif
+#if defined(GD32H7)
+    dmaStreamSetPeripheral(group.dma, &TIMER_DMATB(group.pwm_drv->tim));
+#else
     dmaStreamSetPeripheral(group.dma, &(group.pwm_drv->tim->DMAR));
+#endif
     stm32_cacheBufferFlush(group.dma_buffer, buffer_length);
     dmaStreamSetMemory0(group.dma, group.dma_buffer);
     dmaStreamSetTransactionSize(group.dma, buffer_length / sizeof(dmar_uint_t));
 #if STM32_DMA_ADVANCED
+#if defined(GD32H7)
+    dmaStreamSetFIFO(group.dma, GD32_DMA_FCTL_MDMEN | GD32_DMA_FCTL_FTH_FULL);
+#else
     dmaStreamSetFIFO(group.dma, STM32_DMA_FCR_DMDIS | STM32_DMA_FCR_FTH_FULL);
+#endif
 #endif
     dmaStreamSetMode(group.dma,
                      STM32_DMA_CR_CHSEL(group.dma_up_channel) |
@@ -1823,9 +1840,13 @@ void RCOutput::send_pulses_DMAR(pwm_group &group, uint32_t buffer_length)
                      STM32_DMA_CR_TEIE | STM32_DMA_CR_TCIE);
 
     // setup for burst strided transfers into the timers 4 CCR registers
+#if defined(GD32H7)
+    TIMER_DMACFG(group.pwm_drv->tim) = TIMER_DMACFG_DMATA_CH0CV | TIMER_DMACFG_DMATC_4TRANSFER;
+#else
     const uint8_t ccr_ofs = offsetof(stm32_tim_t, CCR)/4;
     // burst address (BA) of the CCR register, burst length (BL) of 4 (0b11)
     group.pwm_drv->tim->DCR = STM32_TIM_DCR_DBA(ccr_ofs) | STM32_TIM_DCR_DBL(3);
+#endif
     group.dshot_state = DshotState::SEND_START;
 #ifdef HAL_GPIO_LINE_GPIO54
     TOGGLE_PIN_DEBUG(54);
@@ -1907,7 +1928,11 @@ void RCOutput::dma_cancel(pwm_group& group)
     // since we are cancelling early they need to be reset to avoid infinite pulses
     for (uint8_t i = 0; i < 4; i++) {
         if (group.chan[i] != CHAN_DISABLED) {
+#if defined(GD32H7)
+            GD32_TIMER_CHCV(group.pwm_drv->tim, i) = 0;
+#else
             group.pwm_drv->tim->CCR[i] = 0;
+#endif
         }
     }
     chVTResetI(&group.dma_timeout);
@@ -2275,7 +2300,9 @@ uint16_t RCOutput::serial_read_bytes(uint8_t *buf, uint16_t len, uint32_t timeou
     pwm_group &group = *serial_group;
     const ioline_t line = group.pal_lines[group.serial.chan];
     // keep speed low to avoid noise when switching between input and output
-#ifndef PAL_STM32_OSPEED_LOWEST
+#if defined(GD32H7)
+    uint32_t gpio_mode = PAL_GD32_MODE_INPUT | PAL_GD32_OTYPE_PUSHPULL | PAL_GD32_PUPDR_PULLUP | PAL_GD32_OSPEED_LOWEST;
+#elif !defined(PAL_STM32_OSPEED_LOWEST)
     // for GPIOv3
     uint32_t gpio_mode = PAL_STM32_MODE_INPUT | PAL_STM32_OTYPE_PUSHPULL | PAL_STM32_PUPDR_PULLUP | PAL_STM32_OSPEED_LOW;
 #else
@@ -2462,7 +2489,7 @@ void RCOutput::safety_update(void)
     // to pass the BRD_SAFETY_MASK to the IOMCU
     iomcu.set_safety_mask(safety_mask);
 #endif
-    
+
 #ifdef HAL_GPIO_PIN_LED_SAFETY
     led_counter = (led_counter+1) % 16;
     const uint16_t led_pattern = safety_state==AP_HAL::Util::SAFETY_DISARMED?0x5500:0xFFFF;

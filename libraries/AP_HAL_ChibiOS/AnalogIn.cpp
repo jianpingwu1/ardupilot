@@ -96,6 +96,21 @@ const AnalogIn::pin_info AnalogIn::pin_config[] = { HAL_ANALOG_PINS };
 
 #define ADC_GRP1_NUM_CHANNELS   ARRAY_SIZE(AnalogIn::pin_config)
 
+// GD32 names its three independent ADC drivers 0-based, map the internal
+// ADC indices 0/1/2 onto the right driver instance for each vendor.
+#if defined(GD32H7)
+#define HAL_ADC_DRIVER_0 ADCD0
+#define HAL_ADC_DRIVER_1 ADCD1
+#define HAL_ADC_DRIVER_2 ADCD2
+
+#define GD32_ADC_SAMPLE_CYCLES 638
+#define GD32_ADC2_SAMPLE_CYCLES 638
+#else
+#define HAL_ADC_DRIVER_0 ADCD1
+#define HAL_ADC_DRIVER_1 ADCD2
+#define HAL_ADC_DRIVER_2 ADCD3
+#endif
+
 #if defined(ADC_CFGR_RES_16BITS)
 // on H7 we use 16 bit ADC transfers, giving us more resolution. We
 // need to scale by 1/16 to match the 12 bit scale factors in hwdef.dat
@@ -375,7 +390,7 @@ void AnalogIn::adccallback(ADCDriver *adcp)
                 // also sum the second ADC for dual mode
                 sample_sum[1][j] += *buffer;
                 buffer++;
-            } 
+            }
 #endif
         }
     }
@@ -390,16 +405,16 @@ void AnalogIn::adccallback(ADCDriver *adcp)
 
 uint8_t AnalogIn::get_adc_index(ADCDriver* adcp)
 {
-    if (adcp == &ADCD1) {
+    if (adcp == &HAL_ADC_DRIVER_0) {
         return 0;
     }
 #if defined(HAL_ANALOG2_PINS) && !STM32_ADC_DUAL_MODE
-    if (adcp == &ADCD2) {
+    if (adcp == &HAL_ADC_DRIVER_1) {
         return 1;
     }
 #endif
 #if defined(HAL_ANALOG3_PINS)
-    if (adcp == &ADCD3) {
+    if (adcp == &HAL_ADC_DRIVER_2) {
         return 2;
     }
 #endif
@@ -454,18 +469,18 @@ void AnalogIn::setup_adc(uint8_t index)
     ADCDriver *adcp;
     switch (index) {
     case 0:
-        adcp = &ADCD1;
+        adcp = &HAL_ADC_DRIVER_0;
         break;
 // if we are in dual mode then ADC2 is setup along with ADC1
 // so we don't need to setup ADC2 separately
 #if defined(HAL_ANALOG2_PINS) && !STM32_ADC_DUAL_MODE
     case 1:
-        adcp = &ADCD2;
+        adcp = &HAL_ADC_DRIVER_1;
         break;
 #endif
 #if defined(HAL_ANALOG3_PINS)
     case 2:
-        adcp = &ADCD3;
+        adcp = &HAL_ADC_DRIVER_2;
         break;
 #endif
     default:
@@ -489,11 +504,11 @@ void AnalogIn::setup_adc(uint8_t index)
             // panic if we can't allocate memory
             goto failed_alloc;
         }
-        sample_sum[1] = (uint32_t *)malloc(sizeof(uint32_t)*num_grp_channels);  
+        sample_sum[1] = (uint32_t *)malloc(sizeof(uint32_t)*num_grp_channels);
         if (sample_sum[1] == nullptr) {
             // panic if we can't allocate memory
             goto failed_alloc;
-        }      
+        }
     } else {
         samples[index] = (adcsample_t *)hal.util->malloc_type(sizeof(uint16_t)*ADC_DMA_BUF_DEPTH*num_grp_channels, AP_HAL::Util::MEM_DMA_SAFE);
         if (samples[index] == nullptr) {
@@ -522,16 +537,31 @@ void AnalogIn::setup_adc(uint8_t index)
     adcStart(adcp, NULL);
 #if HAL_WITH_MCU_MONITORING
     if (index == 2) {
+#if defined(GD32H7)
+        // GD32 wires the internal channels to ADC2 only and enables them
+        // through a driver-less register API taking no driver argument.
+        gd32_adcEnableVREF();
+        gd32_adcEnableTS();
+        gd32_adcEnableVBAT();
+#else
         adcSTM32EnableVREF(&ADCD3);
         adcSTM32EnableTS(&ADCD3);
         adcSTM32EnableVBAT(&ADCD3);
+#endif
     }
 #endif
     memset(&adcgrpcfg[index], 0, sizeof(adcgrpcfg[index]));
     adcgrpcfg[index].circular = true;
     adcgrpcfg[index].num_channels = num_grp_channels;
     adcgrpcfg[index].end_cb = adccallback;
-#if defined(ADC_CFGR_RES_16BITS)
+#if defined(GD32H7)
+    // 12 bit resolution, scan mode over the routine sequence, continuous
+    // conversion and a software (TRIGSEL untouched) trigger.
+    adcgrpcfg[index].ctl0 = (index == 2 ? GD32_ADC2_DRES_12B : GD32_ADC01_DRES_12B) | ADC_CTL0_SM;
+    adcgrpcfg[index].ctl1 = ADC_CTL1_CTN;
+    adcgrpcfg[index].trigsel = GD32_ADC_TRIGSEL_NONE;
+    adcgrpcfg[index].rsq[0] = GD32_ADC_RSQ0_RL(num_grp_channels);
+#elif defined(ADC_CFGR_RES_16BITS)
     // use 16 bit resolution
     adcgrpcfg[index].cfgr = ADC_CFGR_CONT | ADC_CFGR_RES_16BITS;
 #elif defined(ADC_CFGR_RES_12BITS)
@@ -576,6 +606,14 @@ void AnalogIn::setup_adc(uint8_t index)
         } else {
             adcgrpcfg[index].sqr[2] |= chan << (6*(i-9));
         }
+#elif defined(GD32H7)
+        // GD32 encodes the sample time inside the rank itself, the ranks are
+        // held in rsq[] in reverse register order with two ranks per register.
+        const uint16_t smp = (index == 2) ? GD32_ADC2_SAMPLE_CYCLES : GD32_ADC_SAMPLE_CYCLES;
+        const uint8_t rank = i + 1;
+        const uint8_t reg = (rank == 1) ? 8 : (8 - (rank / 2));
+        const uint8_t shift = ((rank > 1) && ((rank & 1) != 0)) ? 16 : 0;
+        adcgrpcfg[index].rsq[reg] |= GD32_ADC_SQ_N(chan, smp) << shift;
 #else
         if (chan < 10) {
             adcgrpcfg[index].smpr2 |= ADC_SAMPLE_480 << (3*chan);
@@ -747,6 +785,25 @@ void AnalogIn::_timer_tick(void)
         hal.scheduler->is_system_initialized()) {
         last_mcu_temp_us = now;
 
+#if defined(GD32H7)
+        // factory calibration of the internal temperature sensor, 12 bit raw
+        // samples taken at +25C and -40C during production test
+        const float TS_CAL1 = float(*(const volatile uint16_t *)0x1FF0F7C0 & 0x0FFF);
+        const float TS_CAL2 = float(*(const volatile uint16_t *)0x1FF0F7C2 & 0x0FFF);
+        const float TS_CAL1_TEMP = 25;
+        const float TS_CAL2_TEMP = -40;
+        // no factory VREFINT calibration exists, use the 1.2V nominal
+        const float VREFINT_CAL = 1489.0;
+
+        const uint32_t vsense_count = _mcu_monitor_temperature_accum / _mcu_monitor_sample_count;
+        const uint32_t vrefint_count = _mcu_monitor_voltage_accum / _mcu_monitor_sample_count;
+        // the ADC count is ratiometric to VDDA while the factory points were
+        // taken at 3.3V, rescale with the measured VREFINT before interpolating
+        const float vsense_scaled = float(vsense_count) * VREFINT_CAL / float(vrefint_count + 0.001);
+
+        _mcu_temperature = ((TS_CAL2_TEMP - TS_CAL1_TEMP) / (TS_CAL2 - TS_CAL1)) * (vsense_scaled - TS_CAL1) + TS_CAL1_TEMP;
+        _mcu_voltage = 3.3 * VREFINT_CAL / float(vrefint_count+0.001);
+#else
         // factory calibration values
         const float TS_CAL1 = *(const volatile uint16_t *)0x1FF1E820;
         const float TS_CAL2 = *(const volatile uint16_t *)0x1FF1E840;
@@ -754,6 +811,8 @@ void AnalogIn::_timer_tick(void)
 
         _mcu_temperature = ((110 - 30) / (TS_CAL2 - TS_CAL1)) * (float(_mcu_monitor_temperature_accum/_mcu_monitor_sample_count) - TS_CAL1) + 30;
         _mcu_voltage = 3.3 * VREFINT_CAL / float((_mcu_monitor_voltage_accum/_mcu_monitor_sample_count)+0.001);
+#endif
+
         _mcu_monitor_voltage_accum = 0;
         _mcu_monitor_temperature_accum = 0;
         _mcu_monitor_sample_count = 0;
@@ -761,7 +820,7 @@ void AnalogIn::_timer_tick(void)
         // note min/max swap due to inversion
         _mcu_voltage_min = 3.3 * VREFINT_CAL / float(_mcu_vrefint_max+0.001);
         _mcu_voltage_max = 3.3 * VREFINT_CAL / float(_mcu_vrefint_min+0.001);
-        
+
         // reset min and max
         _mcu_vrefint_max = 0;
         _mcu_vrefint_min = 0;

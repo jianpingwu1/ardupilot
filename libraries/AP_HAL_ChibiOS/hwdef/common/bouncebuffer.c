@@ -48,7 +48,7 @@ void bouncebuffer_init(struct bouncebuffer_t **bouncebuffer, uint32_t prealloc_b
 bool bouncebuffer_setup_read(struct bouncebuffer_t *bouncebuffer, uint8_t **buf, uint32_t size)
 {
     if (!bouncebuffer || mem_is_dma_safe(*buf, size, bouncebuffer->on_axi_sram)) {
-#if defined(STM32H7)
+#if defined(STM32H7) || defined(GD32H7)
         /*
           on H7 the cache needs invalidating before a read to ensure
           there is no stale data in the buffer
@@ -74,7 +74,7 @@ bool bouncebuffer_setup_read(struct bouncebuffer_t *bouncebuffer, uint8_t **buf,
 #if ENABLE_ECHO_SAFE
     memset(bouncebuffer->dma_buf, 0xBB, bouncebuffer->size);
 #endif
-#if defined(STM32H7)
+#if defined(STM32H7) || defined(GD32H7)
     osalDbgAssert((((uint32_t)*buf)&31) == 0, "bouncebuffer read align");
     stm32_cacheBufferInvalidate(*buf, (size+31)&~31);
 #endif
@@ -103,7 +103,7 @@ void bouncebuffer_finish_read(struct bouncebuffer_t *bouncebuffer, const uint8_t
 bool bouncebuffer_setup_write(struct bouncebuffer_t *bouncebuffer, const uint8_t **buf, uint32_t size)
 {
     if (!bouncebuffer || mem_is_dma_safe(*buf, size, bouncebuffer->on_axi_sram)) {
-#if defined(STM32H7)
+#if defined(STM32H7) || defined(GD32H7)
         /*
           on H7 we need to flush any pending writes to memory before the DMA operation
          */
@@ -127,7 +127,7 @@ bool bouncebuffer_setup_write(struct bouncebuffer_t *bouncebuffer, const uint8_t
         memcpy(bouncebuffer->dma_buf, *buf, size);
     }
     *buf = bouncebuffer->dma_buf;
-#if defined(STM32H7)
+#if defined(STM32H7) || defined(GD32H7)
     osalDbgAssert((((uint32_t)*buf)&31) == 0, "bouncebuffer write align");
     stm32_cacheBufferFlush(*buf, (size+31)&~31);
 #endif

@@ -148,6 +148,10 @@ static const uint32_t flash_memmap[STM32_FLASH_NPAGES] = { KB(32), KB(32), KB(32
 #elif defined(STM32L4)
 #define STM32_FLASH_NPAGES (BOARD_FLASH_SIZE/2)
 #define STM32_FLASH_FIXED_PAGE_SIZE 2
+#elif defined(GD32H7)
+#define STM32_FLASH_NPAGES (BOARD_FLASH_SIZE / 4)
+#define STM32_FLASH_FIXED_PAGE_SIZE 4
+#define STM32_FLASH_NBANKS 1
 #else
 #error "Unsupported processor for flash.c"
 #endif
@@ -231,6 +235,10 @@ static void stm32_flash_wait_idle(void)
             ) {
         // nop
     }
+#elif defined(GD32H7)
+    while (FMC_STAT & FMC_STAT_BUSY) {
+        // nop
+    }
 #else
 	while (FLASH->SR & FLASH_SR_BSY) {
         // nop
@@ -245,6 +253,10 @@ static void stm32_flash_clear_errors(void)
 #if STM32_FLASH_NBANKS > 1
     FLASH->CCR2 = ~0;
 #endif
+#elif defined(GD32H7)
+    // clear the W1C error/status flags
+    FMC_STAT = FMC_STAT_ENDF | FMC_STAT_WPERR | FMC_STAT_PGSERR | FMC_STAT_RPERR | \
+               FMC_STAT_RSERR | FMC_STAT_ECCCOR | FMC_STAT_ECCDET | FMC_STAT_OBMERR;
 #elif defined (STM32L4PLUS)
     FLASH->SR = 0x0000C3FBU;
 #else
@@ -272,6 +284,12 @@ static void stm32_flash_unlock(void)
         FLASH->KEYR2 = FLASH_KEY2;
     }
 #endif
+#elif defined(GD32H7)
+    if (FMC_CTL & FMC_CTL_LK) {
+        /* Unlock sequence */
+        FMC_KEY = FLASH_KEY1;
+        FMC_KEY = FLASH_KEY2;
+    }
 #else
     if (FLASH->CR & FLASH_CR_LOCK) {
         /* Unlock sequence */
@@ -305,6 +323,9 @@ void stm32_flash_lock(void)
 #if STM32_FLASH_NBANKS > 1
     FLASH->CR2 |= FLASH_CR_LOCK;
 #endif
+#elif defined(GD32H7)
+    stm32_flash_wait_idle();
+    FMC_CTL |= FMC_CTL_LK;
 #else
     stm32_flash_wait_idle();
     FLASH->CR |= FLASH_CR_LOCK;
@@ -568,6 +589,15 @@ bool stm32_flash_erasepage(uint32_t page)
         while (FLASH->SR2 & FLASH_SR_QW) ;
     }
 #endif
+#elif defined(GD32H7)
+    FMC_STAT = FMC_STAT_ENDF | FMC_STAT_WPERR | FMC_STAT_PGSERR | FMC_STAT_RPERR | \
+               FMC_STAT_RSERR | FMC_STAT_ECCCOR | FMC_STAT_ECCDET | FMC_STAT_OBMERR;
+    stm32_flash_wait_idle();
+    FMC_CTL |= FMC_CTL_SER;
+    FMC_ADDR = stm32_flash_getpageaddr(page);
+    FMC_CTL |= FMC_CTL_START;
+    stm32_flash_wait_idle();
+    FMC_CTL &= ~FMC_CTL_SER;
 #elif defined(STM32F1) || defined(STM32F3)
     FLASH->CR = FLASH_CR_PER;
     FLASH->AR = stm32_flash_getpageaddr(page);
@@ -823,6 +853,70 @@ failed:
 
 #endif // STM32F4 || STM32F7
 
+#if defined(GD32H7)
+static bool stm32_flash_write_gd32(uint32_t addr, const void *buf, uint32_t count)
+{
+    uint8_t *b = (uint8_t *)buf;
+
+    // GD32H7 FMC word-program (fmc_word_program()) requires 4-byte
+    // aligned address/count
+    if ((count & 3) || (addr & 3)) {
+        return false;
+    }
+
+    if ((addr+count) > STM32_FLASH_BASE+STM32_FLASH_SIZE) {
+        return false;
+    }
+
+#if STM32_FLASH_DISABLE_ISR
+    syssts_t sts = chSysGetStatusAndLockX();
+#endif
+
+    stm32_flash_unlock();
+    stm32_flash_clear_errors();
+    stm32_flash_wait_idle();
+
+    bool success = true;
+    while (count >= 4) {
+        const uint32_t v1 = *(const uint32_t *)b;
+
+        // invalidate D-cache before reading, otherwise a stale cached
+        // line from before this write can hide the real flash content
+        stm32_cacheBufferInvalidate((void*)addr, 4);
+
+        // skip words that already match (flash bits can only go 1->0,
+        // so this only helps when the target word is already correct)
+        if (getreg32(addr) != v1) {
+            FMC_CTL |= FMC_CTL_PG;
+            __DSB();
+            putreg32(v1, addr);
+            __DSB();
+            stm32_flash_wait_idle();
+            FMC_CTL &= ~FMC_CTL_PG;
+
+            // re-invalidate so the verification read below sees the
+            // value just programmed, not the pre-write cached value
+            stm32_cacheBufferInvalidate((void*)addr, 4);
+
+            if (getreg32(addr) != v1) {
+                success = false;
+                break;
+            }
+        }
+
+        count -= 4;
+        b += 4;
+        addr += 4;
+    }
+
+    stm32_flash_lock();
+#if STM32_FLASH_DISABLE_ISR
+    chSysRestoreStatusX(sts);
+#endif
+    return success;
+}
+#endif // GD32H7
+
 uint32_t _flash_fail_line;
 uint32_t _flash_fail_addr;
 uint32_t _flash_fail_count;
@@ -977,7 +1071,9 @@ bool stm32_flash_write(uint32_t addr, const void *buf, uint32_t count)
     return stm32_flash_write_f4f7(addr, buf, count);
 #elif defined(STM32H7)
     return stm32_flash_write_h7(addr, buf, count);
-#elif defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS) 
+#elif defined(GD32H7)
+    return stm32_flash_write_gd32(addr, buf, count);
+#elif defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
     return stm32_flash_write_g4(addr, buf, count);
 #else
 #error "Unsupported MCU"

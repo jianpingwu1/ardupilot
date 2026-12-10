@@ -48,6 +48,12 @@ typedef uint64_t rcout_timer_t;
 
 #define RCOU_DSHOT_TIMING_DEBUG 0
 
+// GD32H7: a pad on a timer channel whose output is being disabled is briefly driven low,
+// so detach the bdshot lines to GPIO while the timer is switched to input capture
+#ifndef GD32_BDSHOT_RELEASE_VIA_GPIO
+#define GD32_BDSHOT_RELEASE_VIA_GPIO 1
+#endif
+
 class ChibiOS::RCOutput : public AP_HAL::RCOutput
 #ifdef HAL_WITH_BIDIR_DSHOT
   , AP_ESC_Telem_Backend
@@ -510,7 +516,7 @@ private:
     static ByteBuffer serial_buffer;
     // binary semaphore to mediate consumer/producer access to the serial buffer
     static HAL_BinarySemaphore serial_sem;
-  
+
     // the group being used for serial output
     struct pwm_group *serial_group;
     // preserved state
@@ -746,8 +752,14 @@ private:
     static void bdshot_reset_pwm(pwm_group& group, uint8_t telem_channel);
     static void bdshot_reset_pwm_f1(pwm_group& group, uint8_t telem_channel);
     static void bdshot_disable_pwm_f1(pwm_group& group);
+#if defined(GD32H7)
+    // GD32's PWMDriver::tim is a peripheral base address, not a struct pointer
+    static void bdshot_config_icu_dshot(uint32_t TIMx, uint8_t chan, uint8_t ccr_ch);
+    static void bdshot_config_icu_dshot_f1(uint32_t TIMx, uint8_t chan, uint8_t ccr_ch);
+#else
     static void bdshot_config_icu_dshot(stm32_tim_t* TIMx, uint8_t chan, uint8_t ccr_ch);
     static void bdshot_config_icu_dshot_f1(stm32_tim_t* TIMx, uint8_t chan, uint8_t ccr_ch);
+#endif
     static uint32_t bdshot_get_output_rate_hz(const enum output_mode mode);
 
     /*

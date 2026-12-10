@@ -110,7 +110,7 @@
 #define PROTO_DEBUG					0x31    // emit debug information - format not defined
 #define PROTO_SET_BAUD				0x33    // baud rate on uart
 
-// External Flash programming 
+// External Flash programming
 #define PROTO_EXTF_ERASE            0x34	// Erase sectors from external flash
 #define PROTO_EXTF_PROG_MULTI       0x35    // write bytes at external flash program address and increment
 #define PROTO_EXTF_READ_MULTI       0x36    // read bytes at address and increment
@@ -218,7 +218,7 @@ led_set(enum led_state state)
 static void
 do_jump(uint32_t stacktop, uint32_t entrypoint)
 {
-#if defined(STM32F7) || defined(STM32H7)
+#if defined(STM32F7) || defined(STM32H7) || defined(GD32H7)
     // disable caches on F7 before starting program
     __DSB();
     __ISB();
@@ -226,7 +226,7 @@ do_jump(uint32_t stacktop, uint32_t entrypoint)
     SCB_DisableICache();
 #endif
 
-    chSysLock();    
+    chSysLock();
 
     // we set sp as well as msp to avoid an issue with loading NuttX
     asm volatile(
@@ -257,7 +257,7 @@ jump_to_app()
         return;
     }
 #endif
-    
+
     // If we have QSPI chip start it
 #if EXT_FLASH_SIZE_MB
     uint8_t* ext_flash_start_addr;
@@ -307,7 +307,7 @@ jump_to_app()
 #endif
 
     flash_set_keep_unlocked(false);
-    
+
     led_set(LED_OFF);
 
     // resetting the clocks is needed for loading NuttX
@@ -323,11 +323,29 @@ jump_to_app()
 #elif defined(STM32L4PLUS)
     rccDisableAPB1R1(~0);
     rccDisableAPB1R2(~0);
+#elif defined(GD32H7)
+    rcuDisableAPB1(~0);
 #else
     rccDisableAPB1(~0);
 #endif
+#if defined(GD32H7)
+    rcuDisableAPB2(~0);
+    /*
+      GD32H7 clocks CAN0/1/2 from RCU_ADDAPB2EN, a separate register that
+      rcuDisableAPB2() does not reach. That register holds nothing else,
+      so the whole mask can be cleared.
+     */
+    rcuDisableADDAPB2(~0);
+#else
     rccDisableAPB2(~0);
+#endif
 #if HAL_USE_SERIAL_USB == TRUE
+#if defined(GD32H7)
+#if defined(rcuResetUSBHS0)
+    rcuResetUSBHS0();
+#endif
+#else
+
 #if !STM32_OTG2_IS_OTG1
     rccResetOTG_FS();
 #endif
@@ -335,7 +353,9 @@ jump_to_app()
     rccResetOTG_HS();
 #endif
 #endif
-    
+
+#endif
+
     // disable all interrupt sources
     port_disable();
 
@@ -606,7 +626,7 @@ bootloader(unsigned timeout)
             default:
                 goto cmd_bad;
             }
-            done_get_device_flags |= (1<<(arg-1)); // set the flags for use when resetting timeout 
+            done_get_device_flags |= (1<<(arg-1)); // set the flags for use when resetting timeout
             break;
 
         // erase and prepare for programming
@@ -634,7 +654,7 @@ bootloader(unsigned timeout)
             // to zero
             done_erase = true;
             timeout = 0;
-            
+
             flash_set_keep_unlocked(true);
 
             // clear the bootloader LED while erasing - it stops blinking at random
@@ -1198,21 +1218,21 @@ bootloader(unsigned timeout)
 
             lock_bl_port();
             timeout = 0;
-            
+
             // this is different to what every other case in this
             // switch does!  Most go through sync_response down the
             // bottom, but we need to undertake an action after
             // returning the response...
             continue;
         }
-            
+
         default:
             continue;
         }
 
         // we got a good command on this port, lock to the port
         lock_bl_port();
-        
+
         // once we get both a valid sync and valid get_device then kill
         // the timeout
         if (done_sync && CHECK_GET_DEVICE_FINISHED(done_get_device_flags)) {

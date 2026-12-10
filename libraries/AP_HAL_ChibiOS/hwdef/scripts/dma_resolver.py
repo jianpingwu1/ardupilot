@@ -48,10 +48,10 @@ def check_possibility(periph, dma_stream, curr_dict, dma_map, check_list, cannot
                             print ('....................... Resolving', other_periph, stream)
                         return True
                 if debug:
-                    print ('....................... UnSolved !!!!!!!!', periph, dma_stream)                    
+                    print ('....................... UnSolved !!!!!!!!', periph, dma_stream)
                 return False
     if debug:
-        print ('....................... Solved ..........', periph, dma_stream)    
+        print ('....................... Solved ..........', periph, dma_stream)
     return True
 
 def can_share(periph, noshare_list):
@@ -71,13 +71,36 @@ def can_share(periph, noshare_list):
 have_DMAMUX = False
 DMAMUX2_peripherals = []
 
+# true when generating for a GD32 MCU, set by write_dma_header(). GD32's
+# vendor LLD (gd32_dma.h/gd32_dmamux.h) defines its own GD32_* named DMA
+# macros rather than reusing STM32's names, so the generated hwdef.h must
+# reference those directly instead of relying on AP_HAL_ChibiOS.h aliases.
+is_gd32 = False
+
+def dma_vendor_prefix():
+    '''return the vendor macro prefix ('STM32' or 'GD32') for the current MCU'''
+    return 'GD32' if is_gd32 else 'STM32'
+
+def dma_stream_id(dma, stream):
+    '''return the DMA_STREAM_ID(dma, stream) macro call text for the target vendor'''
+    if is_gd32:
+        # GD32_DMA_STREAM_ID() is 0-based; dma/stream here use dma_resolver's
+        # internal 1-based dma-controller numbering (STM32 convention).
+        return "GD32_DMA_STREAM_ID(%u, %u)" % (dma - 1, stream)
+    return "STM32_DMA_STREAM_ID(%u, %u)" % (dma, stream)
+
+def dma_stream_id_any():
+    '''return the DMA_STREAM_ID_ANY sentinel macro name for the target vendor'''
+    return '%s_DMA_STREAM_ID_ANY' % dma_vendor_prefix()
+
 def dmamux_channel(key):
     '''return DMAMUX channel for H7'''
+    prefix = dma_vendor_prefix()
     for p in DMAMUX2_peripherals:
         if key.find(p) != -1:
-            return 'STM32_DMAMUX2_' + key
+            return '%s_DMAMUX2_%s' % (prefix, key)
     # default to DMAMUX1
-    return 'STM32_DMAMUX1_' + key
+    return '%s_DMAMUX1_%s' % (prefix, key)
 
 def dma_name(key):
     '''return 'DMA' or 'BDMA' based on peripheral name'''
@@ -92,19 +115,19 @@ def chibios_dma_define_name(key):
     '''return define name needed for board.h for ChibiOS'''
     dma_key = key + '_' + dma_name(key)
     if key.startswith('ADC'):
-        return 'STM32_ADC_%s_' % dma_key
+        return '%s_ADC_%s_' % (dma_vendor_prefix(), dma_key)
     elif key.startswith('SPI'):
-        return 'STM32_SPI_%s_' % dma_key
+        return '%s_SPI_%s_' % (dma_vendor_prefix(), dma_key)
     elif key.startswith('I2C'):
-        return 'STM32_I2C_%s_' % dma_key
+        return '%s_I2C_%s_' % (dma_vendor_prefix(), dma_key)
     elif key.startswith('USART'):
-        return 'STM32_UART_%s_' % dma_key
+        return '%s_UART_%s_' % (dma_vendor_prefix(), dma_key)
     elif key.startswith('UART'):
-        return 'STM32_UART_%s_' % dma_key
+        return '%s_UART_%s_' % (dma_vendor_prefix(), dma_key)
     elif key.startswith('SDIO') or key.startswith('SDMMC'):
-        return 'STM32_SDC_%s_' % dma_key
+        return '%s_SDC_%s_' % (dma_vendor_prefix(), dma_key)
     elif key.startswith('TIM'):
-        return 'STM32_TIM_%s_' % dma_key
+        return '%s_TIM_%s_' % (dma_vendor_prefix(), dma_key)
     else:
         print("Error: Unknown key type %s" % key)
         sys.exit(1)
@@ -179,7 +202,7 @@ def generate_DMAMUX_map_mask(peripheral_list, channel_mask, noshare_list, dma_ex
                 if (dma,stream) in dma_map[p]:
                     # this peripheral is already using the stream
                     continue
-                
+
                 # prevent attempts to share with other half of same peripheral
                 if p.endswith('RX'):
                     other = p[:-2] + 'TX'
@@ -295,8 +318,10 @@ def forbidden_list(p, peripheral_list):
 def write_dma_header(f, peripheral_list, mcu_type, dma_exclude=[],
                      dma_priority='', dma_noshare=[], quiet=False):
     '''write out a DMA resolver header file'''
-    global dma_map, have_DMAMUX, has_bdshot
+    global dma_map, have_DMAMUX, has_bdshot, is_gd32
     timer_ch_periph = []
+
+    is_gd32 = mcu_type.startswith('GD32')
 
     if mcu_type.startswith('STM32H7'):
         global DMAMUX2_peripherals
@@ -432,7 +457,7 @@ def write_dma_header(f, peripheral_list, mcu_type, dma_exclude=[],
         if len(stream_assign[stream]) > 1:
             if not check_sharing(stream_assign[stream]):
                 sys.exit(1)
-    
+
     if debug:
         print(stream_assign)
 
@@ -453,7 +478,10 @@ def write_dma_header(f, peripheral_list, mcu_type, dma_exclude=[],
 
     def order_by_streamid(key):
         stream = curr_dict[key]
-        return (stream[0] * 8 + stream[1]) * 20 + int(key[3:-3])
+        # strip the vendor timer prefix ('TIMER' on GD32, 'TIM' elsewhere)
+        # and the '_UP' suffix to get the timer instance number
+        prefix_len = 5 if is_gd32 else 3
+        return (stream[0] * 8 + stream[1]) * 20 + int(key[prefix_len:-3])
 
     ordered_up_channels = sorted(ordered_up_channels, key=order_by_streamid)
     ordered_timers = []
@@ -462,16 +490,27 @@ def write_dma_header(f, peripheral_list, mcu_type, dma_exclude=[],
 
     shared_set = set()
 
+    # GD32 timer channels are 0-based (CH0..CH3)
+    timer_chans = range(0, 4) if is_gd32 else range(1, 5)
+
     for key in sorted(curr_dict.keys()):
         stream = curr_dict[key]
         shared = ''
         if len(stream_assign[stream]) > 1:
             shared = ' // shared %s' % ','.join(stream_assign[stream])
             if stream[0] in [1,2]:
-                shared_set.add("(1U<<STM32_DMA_STREAM_ID(%u,%u))" % (stream[0],stream[1]))
+                shared_set.add("(1U<<%s)" % dma_stream_id(stream[0], stream[1]))
+        # Plain I2C key (no _RX/_TX suffix) is used for the ChibiOS I2Cv4 LLD
+        # which takes a single DMA channel per peripheral via
+        # STM32_I2C_I2Cx_DMA_CHANNEL, and handles DMAMUX request source
+        # selection internally.
+        is_i2cv4 = (key.startswith('I2C') and
+                    not key.endswith('_RX') and not key.endswith('_TX'))
+        stream_suffix = 'CHANNEL' if is_i2cv4 else 'STREAM'
         if curr_dict[key] == "STM32_DMA_STREAM_ID_ANY":
-            f.write("#define %-30s STM32_DMA_STREAM_ID_ANY\n" % (chibios_dma_define_name(key)+'STREAM'))
-            f.write("#define %-30s %s\n" % (chibios_dma_define_name(key)+'CHAN', dmamux_channel(key)))
+            f.write("#define %-30s %s\n" % (chibios_dma_define_name(key)+stream_suffix, dma_stream_id_any()))
+            if not is_i2cv4:
+                f.write("#define %-30s %s\n" % (chibios_dma_define_name(key)+'CHAN', dmamux_channel(key)))
             continue
         else:
             dma_controller = curr_dict[key][0]
@@ -481,18 +520,22 @@ def write_dma_header(f, peripheral_list, mcu_type, dma_exclude=[],
                 # instead rely on allocation in stm32h7_mcuconf.h.
                 continue
             else:
-                f.write("#define %-30s STM32_DMA_STREAM_ID(%u, %u)%s\n" %
-                        (chibios_dma_define_name(key)+'STREAM', dma_controller,
-                             curr_dict[key][1], shared))
+                f.write("#define %-30s %s%s\n" %
+                        (chibios_dma_define_name(key)+stream_suffix,
+                             dma_stream_id(dma_controller, curr_dict[key][1]), shared))
             if have_DMAMUX and "_UP" in key:
                 # share the dma with rest of the _CH ports
-                for ch in range(1,5):
+                for ch in timer_chans:
                     chkey = key.replace('_UP', '_CH{}'.format(ch))
                     if chkey not in timer_ch_periph:
                         continue
-                    f.write("#define %-30s STM32_DMA_STREAM_ID(%u, %u)%s\n" %
-                        (chibios_dma_define_name(chkey)+'STREAM', dma_controller,
-                            curr_dict[key][1], shared))
+                    f.write("#define %-30s %s%s\n" %
+                        (chibios_dma_define_name(chkey)+'STREAM',
+                            dma_stream_id(dma_controller, curr_dict[key][1]), shared))
+        if is_i2cv4:
+            # I2Cv4 does not need a separate CHAN define; the LLD selects
+            # the DMAMUX request source (STM32_DMAMUX1_I2Cx_TX/RX) itself
+            continue
         for streamchan in sorted(dma_map[key]):
             if stream == (streamchan[0], streamchan[1]):
                 if have_DMAMUX:
@@ -503,12 +546,12 @@ def write_dma_header(f, peripheral_list, mcu_type, dma_exclude=[],
                         (chibios_dma_define_name(key)+'CHAN', chan))
                 if have_DMAMUX and "_UP" in key:
                     # share the devid with rest of the _CH ports
-                    for ch in range(1,5):
+                    for ch in timer_chans:
                         chkey = key.replace('_UP', '_CH{}'.format(ch))
                         if chkey not in timer_ch_periph:
                             continue
                         f.write("#define %-30s %s\n" %
-                                (chibios_dma_define_name(chkey)+'CHAN', 
+                                (chibios_dma_define_name(chkey)+'CHAN',
                                 chan.replace('_UP', '_CH{}'.format(ch))))
                 break
 
@@ -520,7 +563,10 @@ def write_dma_header(f, peripheral_list, mcu_type, dma_exclude=[],
 
     # now generate UARTDriver.cpp DMA config lines
     f.write("\n\n// generated UART DMA configuration lines\n")
-    for u in range(1, 9):
+    # range starts at 0 (not 1) to also cover GD32-style 0-indexed USART
+    # numbering (e.g. GD32H759I_EVAL's SERIAL_ORDER USART0); no STM32 board
+    # uses USART0/UART0, so this adds one harmless extra iteration for them.
+    for u in range(0, 9):
         key = None
         if 'USART%u_TX' % u in peripheral_list:
             key = 'USART%u' % u
@@ -537,25 +583,26 @@ def write_dma_header(f, peripheral_list, mcu_type, dma_exclude=[],
             dma_rx_chn = dmamux_channel(key + "_RX")
             dma_tx_chn = dmamux_channel(key + "_TX")
         else:
-            dma_rx_chn = "STM32_UART_%s_RX_%s_CHAN" % (key, dma_name(key))
-            dma_tx_chn = "STM32_UART_%s_TX_%s_CHAN" % (key, dma_name(key))
+            dma_rx_chn = "%s_UART_%s_RX_%s_CHAN" % (dma_vendor_prefix(), key, dma_name(key))
+            dma_tx_chn = "%s_UART_%s_TX_%s_CHAN" % (dma_vendor_prefix(), key, dma_name(key))
 
-        f.write("#define STM32_%s_RX_DMA_CONFIG " % key)
+        f.write("#define %s_%s_RX_DMA_CONFIG " % (dma_vendor_prefix(), key))
         if key + "_RX" in curr_dict:
             f.write(
-                "true, STM32_UART_%s_RX_%s_STREAM, %s\n" % (key, dma_name(key), dma_rx_chn))
+                "true, %s_UART_%s_RX_%s_STREAM, %s\n" % (dma_vendor_prefix(), key, dma_name(key), dma_rx_chn))
         else:
             f.write("false, 0, 0\n")
-        f.write("#define STM32_%s_TX_DMA_CONFIG " % key)
+        f.write("#define %s_%s_TX_DMA_CONFIG " % (dma_vendor_prefix(), key))
         if key + "_TX" in curr_dict:
             f.write(
-                "true, STM32_UART_%s_TX_%s_STREAM, %s\n" % (key, dma_name(key), dma_tx_chn))
+                "true, %s_UART_%s_TX_%s_STREAM, %s\n" % (dma_vendor_prefix(), key, dma_name(key), dma_tx_chn))
         else:
             f.write("false, 0, 0\n")
 
     # now generate SPI DMA streams lines
     f.write("\n\n// generated SPI DMA configuration lines\n")
-    for u in range(1, 9):
+    pfx = dma_vendor_prefix()
+    for u in range(0, 9):
         if 'SPI%u_TX' % u in peripheral_list and 'SPI%u_RX' % u in peripheral_list:
             key = 'SPI%u' % u
         else:
@@ -563,10 +610,10 @@ def write_dma_header(f, peripheral_list, mcu_type, dma_exclude=[],
         if dma_name(key) == 'BDMA':
             # we use SHARED_DMA_NONE for SPI6 on H7 as we don't need to lock the stream
             # as it is never shared
-            f.write('#define STM32_SPI_%s_DMA_STREAMS SHARED_DMA_NONE, SHARED_DMA_NONE\n' % key)
+            f.write('#define %s_SPI_%s_DMA_STREAMS SHARED_DMA_NONE, SHARED_DMA_NONE\n' % (pfx, key))
         else:
-            f.write('#define STM32_SPI_%s_DMA_STREAMS STM32_SPI_%s_TX_%s_STREAM, STM32_SPI_%s_RX_%s_STREAM\n' % (
-                key, key, dma_name(key), key, dma_name(key)))
+            f.write('#define %s_SPI_%s_DMA_STREAMS %s_SPI_%s_TX_%s_STREAM, %s_SPI_%s_RX_%s_STREAM\n' % (
+                pfx, key, pfx, key, dma_name(key), pfx, key, dma_name(key)))
     return unassigned, ordered_timers
 
 

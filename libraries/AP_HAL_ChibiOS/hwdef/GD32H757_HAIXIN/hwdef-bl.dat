@@ -1,0 +1,54 @@
+# hw definition file for processing by chibios_hwdef.py for the
+# GD32H757_HAIXIN bootloader
+
+# MCU class (series) and specific type
+MCU GD32H7xx GD32H73x_75x
+
+# crystal frequency on the GD32H759I-EVAL board
+OSCILLATOR_HZ 8000000
+
+# board ID. See Tools/AP_Bootloader/board_types.txt. Temporary/local-only
+# numeric ID, same as GD32H759I_EVAL/hwdef.dat -- not registered upstream.
+APJ_BOARD_ID 5007
+
+FLASH_SIZE_KB 2048
+
+# bootloader is installed at zero offset
+FLASH_RESERVE_START_KB 0
+
+# the location where the bootloader will put the firmware
+FLASH_BOOTLOADER_LOAD_KB 128
+
+# order of UARTs (and USB) used by the bootloader upload protocol
+SERIAL_ORDER USBHS0 UART6
+
+# Declare USBHS0 so chibios_hwdef.py's write_mcu_config() sets
+# GD32_USB_USE_USBHS0/HAL_USE_USB/HAL_USE_SERIAL_USB. On GD32H7 the
+# default function of PA11/PA12 is USBHS0 DM/DP, so these pin lines are
+# pure placeholders to populate bytype['USBHS0']; no AF is applied
+# (get_alt_function returns None for USBHS, pins stay INPUT floating).
+PA11 USBHS0_DM USBHS0
+PA12 USBHS0_DP USBHS0
+
+# UART6 (telem1)
+PE7 UART6_RX UART6 NODMA
+PE8 UART6_TX UART6 NODMA
+
+# SWD debugging pins
+PA13 JTMS-SWDIO SWD
+PA14 JTCK-SWCLK SWD
+
+# PD10 drives the CAN transceiver TXD, so must not be held low here
+
+PE3 LED_BOOTLOADER OUTPUT LOW
+define HAL_LED_ON 1
+
+# Add CS pins to ensure they are high in bootloader
+PC15 BMI088_1_A_CS CS
+PC13 BMI088_1_G_CS CS
+PB12 MAX7456_CS CS
+PE11 IMU2_CS CS
+PD4 FLASH_CS CS
+PE2 EXT_CS2 CS
+PC8 BMP581_CS CS
+

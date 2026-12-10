@@ -1,0 +1,184 @@
+# hw definition file for processing by chibios_hwdef.py for GD32H757_BFV1
+#
+# Minimal bring-up hwdef.dat -- NOT flight-ready. See
+# libraries/AP_HAL_ChibiOS/hwdef/scripts/GD32H73x_75x.py for known gaps.
+
+# MCU class (series) and specific type. "type" must match the .py module
+# name in hwdef/scripts/ and the chip-family macro required by ChibiOS's
+# CMSIS device headers (gd32h73x_75x.h / gd32_registry.h).
+MCU GD32H7xx GD32H73x_75x
+
+# crystal frequency on the GD32H759I-EVAL board
+OSCILLATOR_HZ 25000000
+
+# Temporary local board ID, not registered in board_types.txt.
+# A numeric ID is only accepted for local/non-CI builds.
+APJ_BOARD_ID 5001
+
+FLASH_SIZE_KB 2048
+
+# Must match FLASH_BOOTLOADER_LOAD_KB in hwdef-bl.dat (128KB).
+# 4KB sector-aligned for GD32H73x/75x erase granularity.
+FLASH_RESERVE_START_KB 128
+
+# No baro wired yet; without this AP_Baro::init() loops forever.
+#define HAL_BARO_ALLOW_INIT_NO_BARO 1
+
+# No IMU wired yet; allows boot to proceed for bench testing.
+# A real IMU is mandatory before flight -- arming still fails.
+# define AP_INERTIALSENSOR_ALLOW_NO_SENSORS 1
+
+# No bootloader binary exists yet; disable embedding for now.
+define AP_BOOTLOADER_FLASHING_ENABLED 0
+
+# 4x4KB pages per logical sector gives GDH32H73x_75x's 16KB layout, last 8 pages
+define HAL_STORAGE_SIZE 15360
+STORAGE_FLASH_PAGE 504
+define AP_FLASH_STORAGE_PAGE_MULT 4
+
+# No-cache DMA RAM: SRAM0+SRAM1 (0x30000000, 32K) covered by MPU region 6
+# in hal_lld.c when GD32_NOCACHE_ENABLE=TRUE (set in gd32h7_mcuconf.h).
+
+# USB CDC (USBHS0) as SERIAL0 (console + default MAVLink).
+# USART2 -> SERIAL1 (MAVLink telemetry), USART0 -> SERIAL2.
+# SERIAL3..8 are the remaining betaflight UART1/3/4/5/6/7 (SERIAL3 = GPS).
+SERIAL_ORDER USBHS0 USART2 USART0 USART1 UART3 UART4 USART5 UART6 UART7
+
+# Declare USBHS0 to trigger HAL_USE_USB in write_mcu_config().
+# PA11/PA12 default function is USBHS0 DM/DP; placeholder lines
+# populate bytype['USBHS0'], no AF is applied (pins stay INPUT).
+PA11 USBHS0_DM USBHS0
+PA12 USBHS0_DP USBHS0
+
+
+PD8 USART2_TX USART2
+PD9 USART2_RX USART2
+
+PA9  USART0_TX USART0
+PA10 USART0_RX USART0
+
+# DMA streams are all allocated, the extra UARTs run without DMA
+PD5  USART1_TX USART1 NODMA
+PD6  USART1_RX USART1 NODMA
+
+PD1  UART3_TX  UART3  NODMA
+PD0  UART3_RX  UART3  NODMA
+
+PC12 UART4_TX  UART4  NODMA
+PD2  UART4_RX  UART4  NODMA
+
+PC6  USART5_TX USART5 NODMA
+PC7  USART5_RX USART5 NODMA
+
+PE8  UART6_TX  UART6  NODMA
+PE7  UART6_RX  UART6  NODMA
+
+PE1  UART7_TX  UART7  NODMA
+PE0  UART7_RX  UART7  NODMA
+
+# SPI3 - IMU (ICM42688)
+PE11 ICM42688_CS       CS
+PE12 SPI3_SCK          SPI3
+PE13 SPI3_MISO         SPI3
+PE14 SPI3_MOSI         SPI3
+PE15 ICM42688_DRDY     INPUT
+
+# SPI2 - dataflash (GD25Q128, W25Q-compatible JEDEC NOR)
+PC10 SPI2_SCK          SPI2
+PC11 SPI2_MISO         SPI2
+PB2  SPI2_MOSI         SPI2
+PA15 FLASH_CS          CS
+
+SPIDEV icm42688  SPI3 DEVID1 ICM42688_CS MODE3  2*MHZ  16*MHZ
+SPIDEV dataflash SPI2 DEVID1 FLASH_CS    MODE3  32*MHZ 32*MHZ
+
+IMU Invensensev3 SPI:icm42688 ROTATION_YAW_180
+
+define HAL_LOGGING_DATAFLASH_ENABLED 1
+define HAL_LOGGING_DATAFLASH_DRIVER AP_Logger_Flash_JEDEC
+define HAL_LOGGING_FLASH_JEDEC_ENABLED 1
+
+# SPI0 - 2nd IMU (betaflight GYRO_1 slot on the reference GD32H757V1START_V1)
+PA4  GYRO1_CS          CS
+PA5  SPI0_SCK          SPI0
+PA6  SPI0_MISO         SPI0
+PA7  SPI0_MOSI         SPI0
+PC4  GYRO1_DRDY        INPUT
+
+# probe-based: real chip on this bus not yet confirmed on hardware
+SPIDEV icm42688_g1 SPI0 DEVID1 GYRO1_CS MODE3 2*MHZ 16*MHZ
+IMU Invensensev3 SPI:icm42688_g1 ROTATION_YAW_90
+
+# SPI1 - MAX7456 OSD (betaflight MAX7456_SPI_INSTANCE)
+PB12 MAX7456_CS        CS
+PB13 SPI1_SCK          SPI1
+PB14 SPI1_MISO         SPI1
+PB15 SPI1_MOSI         SPI1
+
+SPIDEV osd SPI1 DEVID1 MAX7456_CS MODE0 10*MHZ 10*MHZ
+define OSD_ENABLED 1
+define HAL_OSD_TYPE_DEFAULT 1
+ROMFS_WILDCARD libraries/AP_OSD/fonts/font*.bin
+
+# SWD debugging pins
+PA13 JTMS-SWDIO SWD
+PA14 JTCK-SWCLK SWD
+
+define HAL_LED_ON 1
+# LEDs are active high on this board (matches HAL_LED_ON used by the bootloader)
+define HAL_GPIO_LED_ON 1
+
+# status LEDs (vendor GD32H757_BFV01: LED1=PE4, LED2=PE5)
+PE4 LED_BOOTLOADER OUTPUT LOW GPIO(90)
+PE5 LED_ACTIVITY OUTPUT LOW GPIO(91)
+
+# two-LED notify driver
+# A LED = arm/pre-arm status, B LED = GPS fix status
+define AP_NOTIFY_GPIO_LED_2_ENABLED 1
+define HAL_GPIO_A_LED_PIN 91
+define HAL_GPIO_B_LED_PIN 90
+
+# BEEP / buzzer
+PE3 BUZZER OUTPUT GPIO(80) LOW
+define HAL_BUZZER_PIN 80
+
+# betaflight PINIO1 (e.g. VTX/camera switch), usable as a relay pin
+PC5 PINIO1 OUTPUT GPIO(81) LOW
+
+# I2C0/I2C1 (baro/compass)
+PB6  I2C0_SCL I2C0
+PB7  I2C0_SDA I2C0
+PB10 I2C1_SCL I2C1
+PB11 I2C1_SDA I2C1
+I2C_ORDER I2C0 I2C1
+
+# Baro chip variant on this board not yet confirmed on hardware. Betaflight's
+# config.h for this board enables GDY112X (0x3A) plus DPS310/BMP280/MS5611
+# (0x76) as fallback candidates; each is auto-probed and only the one whose
+# chip ID actually matches will be used.
+BARO GDY112X I2C:0:0x3A
+BARO DPS310 I2C:0:0x76
+BARO BMP280 I2C:0:0x76
+BARO MS56XX I2C:0:0x76
+
+COMPASS QMC5883P I2C:1:0x2C false ROTATION_NONE
+
+
+# Battery/RSSI ADC. Pins taken from the betaflight GD32H757V1START_V1 config
+# (ADC_VBAT=PC1, ADC_CURR=PC2, ADC_RSSI=PC3, ADC_EXTERNAL1=PC0). PC0/PC1 are
+# ADC012_IN10/IN11 while PC2/PC3 are ADC2_IN0/IN1, so two units are needed.
+PC1 BATT_VOLTAGE_SENS  ADC0 SCALE(1)
+PC0 BATT2_VOLTAGE_SENS ADC0 SCALE(1)
+PC2 BATT_CURRENT_SENS  ADC2 SCALE(1)
+PC3 RSSI_ADC           ADC2
+
+# Motor PWM outputs. TIMER4 for M1-4, TIMER2 for M5-6, TIMER7 for M7-8.
+# Bi-directional DShot is built from the GD32H757_BFV1-bdshot variant.
+PA0 TIMER4_CH0 TIMER4 PWM(1) GPIO(50)
+PA1 TIMER4_CH1 TIMER4 PWM(2) GPIO(51)
+PA2 TIMER4_CH2 TIMER4 PWM(3) GPIO(52)
+PA3 TIMER4_CH3 TIMER4 PWM(4) GPIO(53)
+PB0 TIMER2_CH2 TIMER2 PWM(5) GPIO(54)
+PB1 TIMER2_CH3 TIMER2 PWM(6) GPIO(55)
+PC8 TIMER7_CH2 TIMER7 PWM(7) GPIO(56)
+PC9 TIMER7_CH3 TIMER7 PWM(8) GPIO(57)

@@ -28,8 +28,13 @@
 extern "C" {
 #endif
 
+#if defined(GD32H7)
+void gd32_timer_set_input_filter(uint32_t tim, uint8_t channel, uint8_t filter_mode);
+void gd32_timer_set_channel_input(uint32_t tim, uint8_t channel, uint8_t input_source);
+#else
 void stm32_timer_set_input_filter(stm32_tim_t *tim, uint8_t channel, uint8_t filter_mode);
 void stm32_timer_set_channel_input(stm32_tim_t *tim, uint8_t channel, uint8_t input_source);
+#endif
 
 #if CH_DBG_ENABLE_STACK_CHECK == TRUE
 // print stack usage
@@ -105,7 +110,7 @@ void malloc_init(void);
   read mode of a pin. This allows a pin config to be read, changed and
   then written back
  */
-#if defined(STM32F7) || defined(STM32H7) || defined(STM32F4) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) ||defined(STM32L4PLUS)
+#if defined(STM32F7) || defined(STM32H7) || defined(STM32F4) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) ||defined(STM32L4PLUS) || defined(GD32H7)
 iomode_t palReadLineMode(ioline_t line);
 
 enum PalPushPull {

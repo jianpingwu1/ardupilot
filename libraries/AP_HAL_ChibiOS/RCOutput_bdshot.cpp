@@ -37,6 +37,12 @@ using namespace ChibiOS;
 
 extern const AP_HAL::HAL& hal;
 
+#if defined(GD32H7)
+#define BDSHOT_RAMFUNC __RAMFUNC__
+#else
+#define BDSHOT_RAMFUNC
+#endif
+
 #if HAL_USE_PWM
 /*
  * enable bi-directional telemetry request for a mask of channels. This is used
@@ -123,6 +129,9 @@ bool RCOutput::bdshot_setup_group_ic_DMA(pwm_group &group)
             // on F103 the line mode has to be managed manually
             // PAL_MODE_STM32_ALTERNATE_PUSHPULL is 50Mhz, similar to the medium speed on other MCUs
             palSetLineMode(group.pal_lines[i], PAL_MODE_STM32_ALTERNATE_PUSHPULL);
+#elif defined(GD32H7)
+            palSetLineMode(group.pal_lines[i], PAL_MODE_ALTERNATE(group.alt_functions[i])
+                | PAL_GD32_OTYPE_PUSHPULL | PAL_GD32_PUPDR_PULLUP | PAL_GD32_OSPEED_MID1);
 #else
             palSetLineMode(group.pal_lines[i], PAL_MODE_ALTERNATE(group.alt_functions[i])
                 | PAL_STM32_OTYPE_PUSHPULL | PAL_STM32_PUPDR_PULLUP |
@@ -243,7 +252,7 @@ void RCOutput::bdshot_ic_dma_deallocate(Shared_DMA *ctx)
 }
 
 // setup bdshot for sending and receiving the next pulse
-void RCOutput::bdshot_prepare_for_next_pulse(pwm_group& group)
+BDSHOT_RAMFUNC void RCOutput::bdshot_prepare_for_next_pulse(pwm_group& group)
 {
     // assume that we won't be able to get the input capture lock
     group.bdshot.enabled = false;
@@ -301,12 +310,96 @@ void RCOutput::bdshot_prepare_for_next_pulse(pwm_group& group)
     }
 }
 
+#if defined(GD32H7) && GD32_BDSHOT_RELEASE_VIA_GPIO
+// open drain with the output latch high leaves the line high impedance on the pull-up
+// always_inline: an out-of-line copy would execute from flash inside the capture ISR
+static inline __attribute__((always_inline)) void bdshot_gd32_line_to_gpio(ioline_t line)
+{
+    const ioportid_t port = PAL_PORT(line);
+    const uint32_t pad = PAL_PAD(line);
+    GPIO_BOP(port) = 1U << pad;
+    GPIO_OMODE(port) |= 1U << pad;
+    GPIO_CTL(port) = (GPIO_CTL(port) & ~(3U << (pad * 2U))) | (1U << (pad * 2U));
+}
+
+static inline __attribute__((always_inline)) void bdshot_gd32_line_to_af(ioline_t line)
+{
+    const ioportid_t port = PAL_PORT(line);
+    const uint32_t pad = PAL_PAD(line);
+    GPIO_CTL(port) = (GPIO_CTL(port) & ~(3U << (pad * 2U))) | (2U << (pad * 2U));
+    GPIO_OMODE(port) &= ~(1U << pad);
+}
+#endif
+
 // reset pwm driver to output mode without resetting the clock or the peripheral
 // the code here is the equivalent of pwmStart()/pwmStop()
-void RCOutput::bdshot_reset_pwm(pwm_group& group, uint8_t telem_channel)
+BDSHOT_RAMFUNC void RCOutput::bdshot_reset_pwm(pwm_group& group, uint8_t telem_channel)
 {
 #if defined(STM32F1)
     bdshot_reset_pwm_f1(group, telem_channel);
+#elif defined(GD32H7) && GD32_BDSHOT_RELEASE_VIA_GPIO
+    // pwmStop()/pwmStart() reset the timer and leave the pad low ahead of each frame, so restore in place
+    PWMDriver *pwmp = group.pwm_drv;
+    const PWMConfig *cfg = pwmp->config;
+    const uint32_t tim = pwmp->tim;
+    static const uint32_t en_bit[4] = { TIMER_CHCTL2_CH0EN, TIMER_CHCTL2_CH1EN, TIMER_CHCTL2_CH2EN, TIMER_CHCTL2_CH3EN };
+    static const uint32_t pol_bit[4] = { TIMER_CHCTL2_CH0P, TIMER_CHCTL2_CH1P, TIMER_CHCTL2_CH2P, TIMER_CHCTL2_CH3P };
+    static const uint32_t nen_bit[4] = { TIMER_CHCTL2_CH0NEN, TIMER_CHCTL2_CH1NEN, TIMER_CHCTL2_CH2NEN, TIMER_CHCTL2_CH3NEN };
+    static const uint32_t npol_bit[4] = { TIMER_CHCTL2_CH0NP, TIMER_CHCTL2_CH1NP, TIMER_CHCTL2_CH2NP, TIMER_CHCTL2_CH3NP };
+
+    // same output enables and polarities as pwm_lld_start()
+    uint32_t chctl2 = 0;
+    for (uint8_t i = 0; i < 4; i++) {
+        const pwmmode_t mode = cfg->channels[i].mode;
+        if ((mode & PWM_OUTPUT_MASK) == PWM_OUTPUT_ACTIVE_LOW) {
+            chctl2 |= pol_bit[i] | en_bit[i];
+        } else if ((mode & PWM_OUTPUT_MASK) == PWM_OUTPUT_ACTIVE_HIGH) {
+            chctl2 |= en_bit[i];
+        }
+        if (pwmp->has_cchp) {
+            if ((mode & PWM_COMPLEMENTARY_OUTPUT_MASK) == PWM_COMPLEMENTARY_OUTPUT_ACTIVE_LOW) {
+                chctl2 |= npol_bit[i] | nen_bit[i];
+            } else if ((mode & PWM_COMPLEMENTARY_OUTPUT_MASK) == PWM_COMPLEMENTARY_OUTPUT_ACTIVE_HIGH) {
+                chctl2 |= nen_bit[i];
+            }
+        }
+    }
+
+    // park the pads on GPIO (open drain, data high) while the channels go from capture back to output
+    for (uint8_t i = 0; i < 4; i++) {
+        if (group.chan[i] != CHAN_DISABLED) {
+            bdshot_gd32_line_to_gpio(group.pal_lines[i]);
+        }
+    }
+
+    TIMER_CTL0(tim) = 0;
+    TIMER_CHCTL2(tim) = 0;
+    TIMER_DMAINTEN(tim) = 0;
+    TIMER_INTF(tim) = 0;
+    // output compare mode 6 is PWM mode 0 with preload, as set by pwm_lld_start()
+    TIMER_CHCTL0(tim) = GD32_TIMER_CHCTL0_CH0COMCTL(6) | TIMER_CHCTL0_CH0COMSEN |
+                        GD32_TIMER_CHCTL0_CH1COMCTL(6) | TIMER_CHCTL0_CH1COMSEN;
+    TIMER_CHCTL1(tim) = GD32_TIMER_CHCTL1_CH2COMCTL(6) | TIMER_CHCTL1_CH2COMSEN |
+                        GD32_TIMER_CHCTL1_CH3COMCTL(6) | TIMER_CHCTL1_CH3COMSEN;
+    for (uint8_t i = 0; i < 4; i++) {
+        GD32_TIMER_CHCV(tim, i) = 0;
+    }
+    TIMER_CNT(tim) = 0;
+    TIMER_PSC(tim) = (pwmp->clock / cfg->frequency) - 1;
+    TIMER_CAR(tim) = pwmp->period - 1;
+    TIMER_CTL1(tim) = cfg->ctl1;
+    // enable all outputs in one write while the pads are still parked
+    TIMER_CHCTL2(tim) = chctl2;
+    TIMER_SWEVG(tim) = TIMER_SWEVG_UPG;
+    TIMER_INTF(tim) = 0;
+    TIMER_DMAINTEN(tim) = cfg->dmainten & ~GD32_TIMER_DMAINTEN_IRQ_MASK;
+    TIMER_CTL0(tim) = TIMER_CTL0_ARSE | TIMER_CTL0_UPS | TIMER_CTL0_CEN;
+
+    for (uint8_t i = 0; i < 4; i++) {
+        if (group.chan[i] != CHAN_DISABLED) {
+            bdshot_gd32_line_to_af(group.pal_lines[i]);
+        }
+    }
 #else
     // on more capable MCUs we can do something very simple
     pwmStop(group.pwm_drv);
@@ -319,6 +412,162 @@ void RCOutput::bdshot_reset_pwm(pwm_group& group, uint8_t telem_channel)
 #pragma GCC push_options
 #pragma GCC optimize("O2")
 #if !defined(STM32F1)
+#if defined(GD32H7)
+
+// runs from RAM: GD32 flash fetch is slow and this sits between the end of the send and the ESC reply
+__RAMFUNC__ void RCOutput::bdshot_receive_pulses_DMAR(pwm_group* group)
+{
+    // make sure the transaction finishes or times out, this function takes a little time to run so the most
+    // accurate timing is from the beginning. the pulse time is slightly longer than we need so an extra 10U
+    // should be plenty
+    chVTSetI(&group->dma_timeout, chTimeUS2I(group->dshot_pulse_send_time_us + 30U + 10U),
+        bdshot_finish_dshot_gcr_transaction, group);
+
+#if GD32_BDSHOT_RELEASE_VIA_GPIO
+    for (uint8_t i = 0; i < 4; i++) {
+        if (group->chan[i] != CHAN_DISABLED) {
+            bdshot_gd32_line_to_gpio(group->pal_lines[i]);
+        }
+    }
+#endif
+
+    const uint32_t tim = group->pwm_drv->tim;
+    TIMER_CTL0(tim) = 0;
+
+    // Configure Timer
+    TIMER_INTF(tim) = 0;
+    TIMER_CHCTL2(tim) = 0;
+    TIMER_CHCTL0(tim) = 0;
+    TIMER_CHCTL1(tim) = 0;
+    TIMER_DMAINTEN(tim) = 0;
+    TIMER_CTL1(tim) = 0;
+    TIMER_PSC(tim) = group->bdshot.telempsc;
+
+    group->dshot_state = DshotState::RECV_START;
+
+    TIMER_CAR(tim) = 0xFFFF;  // count forever
+    TIMER_CNT(tim) = 0;
+    uint8_t curr_ch = group->bdshot.curr_telem_chan;
+
+    // Initialise ICU channels
+    bdshot_config_icu_dshot(tim, curr_ch, group->bdshot.telem_tim_ch[curr_ch]);
+
+#if GD32_BDSHOT_RELEASE_VIA_GPIO
+    // every line must face an input channel, not a disabled output, when it goes back to AF
+    const uint32_t dmainten = TIMER_DMAINTEN(tim);
+    for (uint8_t i = 0; i < 4; i++) {
+        if (group->chan[i] != CHAN_DISABLED && i != group->bdshot.telem_tim_ch[curr_ch]) {
+            bdshot_config_icu_dshot(tim, i, i);
+        }
+    }
+    // only the telemetry channel may raise DMA requests
+    TIMER_DMAINTEN(tim) = dmainten;
+    for (uint8_t i = 0; i < 4; i++) {
+        if (group->chan[i] != CHAN_DISABLED) {
+            bdshot_gd32_line_to_af(group->pal_lines[i]);
+        }
+    }
+#endif
+
+    // do a little DMA dance when sharing with UP
+#if GD32_DMA_SUPPORTS_DMAMUX
+    if (group->has_shared_ic_up_dma()) {
+        dmaSetRequestSource(group->dma, group->dma_ch[curr_ch].channel);
+    }
+#endif
+    const gd32_dma_stream_t *ic_dma =
+        group->has_shared_ic_up_dma() ? group->dma : group->bdshot.ic_dma[curr_ch];
+
+    // Configure DMA
+    dmaStreamSetPeripheral(ic_dma, &TIMER_DMATB(tim));
+    dmaStreamSetMemory0(ic_dma, group->dma_buffer);
+    dmaStreamSetTransactionSize(ic_dma, GCR_TELEMETRY_BIT_LEN);
+    dmaStreamSetFIFO(ic_dma, GD32_DMA_FCTL_MDMEN | GD32_DMA_FCTL_FTH_FULL);
+    dmaStreamSetMode(ic_dma,
+                    GD32_DMA_CTL_DIR_P2M |
+                    GD32_DMA_CTL_PWIDTH_WORD |
+                    GD32_DMA_CTL_MWIDTH_WORD |
+                    GD32_DMA_CTL_MNAGA | GD32_DMA_CTL_PRIO(3) |
+                    GD32_DMA_CTL_TAEIE | GD32_DMA_CTL_FTFIE);
+
+    // DMATA 13..16 address CH0CV..CH3CV, a single transfer per request
+    TIMER_DMACFG(tim) = DMACFG_DMATA(13U + group->bdshot.telem_tim_ch[curr_ch]) | TIMER_DMACFG_DMATC_1TRANSFER;
+
+    // Start Timer
+    TIMER_SWEVG(tim) = TIMER_SWEVG_UPG;
+    TIMER_INTF(tim) = 0;
+    TIMER_CTL0(tim) = TIMER_CTL0_ARSE | TIMER_CTL0_UPS | TIMER_CTL0_UPDIS | TIMER_CTL0_CEN;
+    dmaStreamEnable(ic_dma);
+}
+
+/*
+  CHxMS carries an extra high bit (bit30/31), so the full vendor masks are
+  used to clear it. CHxP|CHxNP selects capture on both edges.
+ */
+__RAMFUNC__ void RCOutput::bdshot_config_icu_dshot(uint32_t TIMx, uint8_t chan, uint8_t ccr_ch)
+{
+    // capture on the output pin itself, or on the paired pin when sharing a DMA channel
+    const uint32_t ms = (chan == ccr_ch) ? TIMER_IC_SELECTION_DIRECTTI : TIMER_IC_SELECTION_INDIRECTTI;
+    const uint32_t flt = 2U;   // 4 samples per output transition
+
+    switch (ccr_ch) {
+    case 0:
+        TIMER_CHCTL2(TIMx) &= ~TIMER_CHCTL2_CH0EN;
+        TIMER_CHCTL0(TIMx) = (TIMER_CHCTL0(TIMx) &
+                              ~(TIMER_CHCTL0_CH0MS | TIMER_CHCTL0_CH0CAPFLT | TIMER_CHCTL0_CH0CAPPSC)) |
+                             GD32_TIMER_CHCTL0_CH0MS(ms) | (flt << 4);
+        TIMER_CHCTL2(TIMx) |= TIMER_CHCTL2_CH0P | TIMER_CHCTL2_CH0NP | TIMER_CHCTL2_CH0EN;
+        TIMER_DMAINTEN(TIMx) |= TIMER_DMAINTEN_CH0DEN;
+        break;
+    case 1:
+        TIMER_CHCTL2(TIMx) &= ~TIMER_CHCTL2_CH1EN;
+        TIMER_CHCTL0(TIMx) = (TIMER_CHCTL0(TIMx) &
+                              ~(TIMER_CHCTL0_CH1MS | TIMER_CHCTL0_CH1CAPFLT | TIMER_CHCTL0_CH1CAPPSC)) |
+                             GD32_TIMER_CHCTL0_CH1MS(ms) | (flt << 12);
+        TIMER_CHCTL2(TIMx) |= TIMER_CHCTL2_CH1P | TIMER_CHCTL2_CH1NP | TIMER_CHCTL2_CH1EN;
+        TIMER_DMAINTEN(TIMx) |= TIMER_DMAINTEN_CH1DEN;
+        break;
+    case 2:
+        TIMER_CHCTL2(TIMx) &= ~TIMER_CHCTL2_CH2EN;
+        TIMER_CHCTL1(TIMx) = (TIMER_CHCTL1(TIMx) &
+                              ~(TIMER_CHCTL1_CH2MS | TIMER_CHCTL1_CH2CAPFLT | TIMER_CHCTL1_CH2CAPPSC)) |
+                             GD32_TIMER_CHCTL1_CH2MS(ms) | (flt << 4);
+        TIMER_CHCTL2(TIMx) |= TIMER_CHCTL2_CH2P | TIMER_CHCTL2_CH2NP | TIMER_CHCTL2_CH2EN;
+        TIMER_DMAINTEN(TIMx) |= TIMER_DMAINTEN_CH2DEN;
+        break;
+    case 3:
+        TIMER_CHCTL2(TIMx) &= ~TIMER_CHCTL2_CH3EN;
+        TIMER_CHCTL1(TIMx) = (TIMER_CHCTL1(TIMx) &
+                              ~(TIMER_CHCTL1_CH3MS | TIMER_CHCTL1_CH3CAPFLT | TIMER_CHCTL1_CH3CAPPSC)) |
+                             GD32_TIMER_CHCTL1_CH3MS(ms) | (flt << 12);
+        TIMER_CHCTL2(TIMx) |= TIMER_CHCTL2_CH3P | TIMER_CHCTL2_CH3NP | TIMER_CHCTL2_CH3EN;
+        TIMER_DMAINTEN(TIMx) |= TIMER_DMAINTEN_CH3DEN;
+        break;
+    default:
+        break;
+    }
+
+    // the filter sits on the pin's own input, which is not the capture channel when sharing
+    if (chan != ccr_ch) {
+        switch (chan) {
+        case 0:
+            TIMER_CHCTL0(TIMx) = (TIMER_CHCTL0(TIMx) & ~TIMER_CHCTL0_CH0CAPFLT) | (flt << 4);
+            break;
+        case 1:
+            TIMER_CHCTL0(TIMx) = (TIMER_CHCTL0(TIMx) & ~TIMER_CHCTL0_CH1CAPFLT) | (flt << 12);
+            break;
+        case 2:
+            TIMER_CHCTL1(TIMx) = (TIMER_CHCTL1(TIMx) & ~TIMER_CHCTL1_CH2CAPFLT) | (flt << 4);
+            break;
+        case 3:
+            TIMER_CHCTL1(TIMx) = (TIMER_CHCTL1(TIMx) & ~TIMER_CHCTL1_CH3CAPFLT) | (flt << 12);
+            break;
+        default:
+            break;
+        }
+    }
+}
+#else
 void RCOutput::bdshot_receive_pulses_DMAR(pwm_group* group)
 {
     // make sure the transaction finishes or times out, this function takes a little time to run so the most
@@ -484,6 +733,7 @@ void RCOutput::bdshot_config_icu_dshot(stm32_tim_t* TIMx, uint8_t chan, uint8_t 
         break;
     }
 }
+#endif  // defined(GD32H7)
 #endif  // !defined(STM32F1)
 
 /*
@@ -516,10 +766,11 @@ __RAMFUNC__ void RCOutput::bdshot_finish_dshot_gcr_transaction(virtual_timer_t* 
         GCR_TELEMETRY_BIT_LEN - dmaStreamGetTransactionSize(dma));
 
     stm32_cacheBufferInvalidate(group->dma_buffer, group->bdshot.dma_tx_size);
+    // stm32_cacheBufferInvalidate(group->dma_buffer, group->bdshot.dma_tx_size * sizeof(dmar_uint_t));
     memcpy(group->bdshot.dma_buffer_copy, group->dma_buffer, sizeof(dmar_uint_t) * group->bdshot.dma_tx_size);
 
 #ifdef HAL_TIM_UP_SHARED
-    // although it should be possible to start the next DMAR transaction concurrently with receiving 
+    // although it should be possible to start the next DMAR transaction concurrently with receiving
     // telemetry, in practice it seems to interfere with the DMA engine
     if (group->shared_up_dma && group->bdshot.enabled) {
         // next dshot pulse can go out now
@@ -560,7 +811,7 @@ __RAMFUNC__ void RCOutput::bdshot_finish_dshot_gcr_transaction(virtual_timer_t* 
 /*
   decode returned data from bi-directional dshot
  */
-bool RCOutput::bdshot_decode_dshot_telemetry(pwm_group& group, uint8_t chan)
+BDSHOT_RAMFUNC bool RCOutput::bdshot_decode_dshot_telemetry(pwm_group& group, uint8_t chan)
 {
     if (!group.is_chan_enabled(chan)) {
         return true;
@@ -608,6 +859,7 @@ bool RCOutput::bdshot_decode_dshot_telemetry(pwm_group& group, uint8_t chan)
 #endif
     return group.bdshot.erpm[chan] != 0xFFFF;
 }
+
 
 // Find next valid channel for dshot telem
 uint8_t RCOutput::bdshot_find_next_ic_channel(const pwm_group& group)
@@ -708,7 +960,7 @@ uint32_t RCOutput::bdshot_get_output_rate_hz(const enum output_mode mode)
 
 // decode a telemetry packet from a GCR encoded stride buffer, take from betaflight decodeTelemetryPacket
 // see https://github.com/betaflight/betaflight/pull/8554#issuecomment-512507625 for a description of the protocol
-uint32_t RCOutput::bdshot_decode_telemetry_packet(dmar_uint_t* buffer, uint32_t count)
+BDSHOT_RAMFUNC uint32_t RCOutput::bdshot_decode_telemetry_packet(dmar_uint_t* buffer, uint32_t count)
 {
     uint32_t value = 0;
     uint32_t bits = 0;
@@ -760,7 +1012,7 @@ uint32_t RCOutput::bdshot_decode_telemetry_packet(dmar_uint_t* buffer, uint32_t 
 #pragma GCC pop_options
 
 // update ESC telemetry information. Returns true if valid eRPM data was decoded.
-bool RCOutput::bdshot_decode_telemetry_from_erpm(uint16_t encodederpm, uint8_t chan)
+BDSHOT_RAMFUNC bool RCOutput::bdshot_decode_telemetry_from_erpm(uint16_t encodederpm, uint8_t chan)
 {
     if (encodederpm == INVALID_ERPM) {
         return false;
