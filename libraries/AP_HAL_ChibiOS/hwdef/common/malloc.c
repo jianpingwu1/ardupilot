@@ -56,7 +56,7 @@ static memory_heap_t heaps[NUM_MEMORY_REGIONS];
 
 #define MIN_ALIGNMENT 8U
 
-#if defined(STM32H7)
+#if defined(STM32H7) || defined(GD32H7)
 #define DMA_ALIGNMENT 32U
 #else
 #define DMA_ALIGNMENT 8U
@@ -377,7 +377,7 @@ void *malloc_dma(size_t size)
  */
 void *malloc_axi_sram(size_t size)
 {
-#if defined(STM32H7)
+#if defined(STM32H7) || defined(GD32H7)
     return malloc_flags(size, MEM_REGION_FLAG_AXI_BUS);
 #else
     return malloc_flags(size, MEM_REGION_FLAG_DMA_OK);
@@ -630,7 +630,7 @@ bool mem_is_dma_safe(const void *addr, uint32_t size, bool filesystem_op)
     return true;
 #else
     uint32_t flags = MEM_REGION_FLAG_DMA_OK;
-#if defined(STM32H7)
+#if defined(STM32H7) || defined(GD32H7)
     if (!filesystem_op) {
         // use bouncebuffer for all non FS ops on H7
         return false;

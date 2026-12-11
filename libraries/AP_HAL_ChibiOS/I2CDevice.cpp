@@ -69,6 +69,16 @@ I2CBus I2CDeviceManager::businfo[ARRAY_SIZE(I2CD)];
 #define HAL_I2C_H7_400_TIMINGR 0x00300F38
 #endif
 
+// GD32H7: I2C0-3 kernel clock is CK_PLL2R (gd32h7_mcuconf.h), 32MHz or
+// 30MHz per HXTAL; the 32MHz-derived TIMING below stays within I2C-bus
+// spec minimums on the 30MHz branch too (just runs a bit slower there).
+#ifndef HAL_I2C_GD32H7_100_TIMINGR
+#define HAL_I2C_GD32H7_100_TIMINGR 0x008080BA
+#endif
+#ifndef HAL_I2C_GD32H7_400_TIMINGR
+#define HAL_I2C_GD32H7_400_TIMINGR 0x00301339
+#endif
+
 #ifndef HAL_I2C_L4_100_TIMINGR
 #define HAL_I2C_L4_100_TIMINGR 0x10909CEC
 #endif
@@ -248,6 +258,15 @@ I2CDeviceManager::I2CDeviceManager(void)
             businfo[i].i2ccfg.timingr = HAL_I2C_G4_400_TIMINGR;
             businfo[i].busclock = 400000;
         }
+#elif defined(GD32H7)
+        if (businfo[i].busclock <= 100000) {
+            businfo[i].i2ccfg.timing = HAL_I2C_GD32H7_100_TIMINGR;
+            businfo[i].busclock = 100000;
+        } else {
+            businfo[i].i2ccfg.timing = HAL_I2C_GD32H7_400_TIMINGR;
+            businfo[i].busclock = 400000;
+        }
+
 #else // F1 or F4
         businfo[i].i2ccfg.op_mode = OPMODE_I2C;
         businfo[i].i2ccfg.clock_speed = businfo[i].busclock;
@@ -275,6 +294,11 @@ I2CDevice::I2CDevice(uint8_t busnum, uint8_t address, uint32_t bus_clock, bool u
 #if defined(STM32F7) || defined(STM32H7) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
         if (bus_clock <= 100000) {
             bus.i2ccfg.timingr = HAL_I2C_F7_100_TIMINGR;
+            bus.busclock = 100000;
+        }
+#elif defined(GD32H7)
+        if (bus_clock <= 100000) {
+            bus.i2ccfg.timing = HAL_I2C_GD32H7_100_TIMINGR;
             bus.busclock = 100000;
         }
 #else
@@ -324,6 +348,12 @@ bool I2CDevice::transfer(const uint8_t *send, uint32_t send_len,
         bus.i2ccfg.cr1 |= I2C_CR1_SMBHEN;
     } else {
         bus.i2ccfg.cr1 &= ~I2C_CR1_SMBHEN;
+    }
+#elif defined(GD32H7)
+    if (_use_smbus) {
+        bus.i2ccfg.ctl0 |= I2C_CTL0_SMBHAEN;
+    } else {
+        bus.i2ccfg.ctl0 &= ~I2C_CTL0_SMBHAEN;
     }
 #else
     if (_use_smbus) {
@@ -404,7 +434,7 @@ bool I2CDevice::_transfer(const uint8_t *send, uint32_t send_len,
             break;
         }
 
-#ifdef STM32_I2C_ISR_LIMIT
+#if defined STM32_I2C_ISR_LIMIT || defined GD32_I2C_ISR_LIMIT
         AP_HAL::Util::PersistentData &pd = hal.util->persistent_data;
         pd.i2c_isr_count += I2CD[bus.busnum].i2c->isr_count;
 #endif

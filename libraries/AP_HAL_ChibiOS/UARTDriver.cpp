@@ -48,6 +48,60 @@ using namespace ChibiOS;
 #endif
 #endif
 
+#if defined(GD32H7)
+// GD32's SerialConfig uses ctl0/ctl1/ctl2 instead of STM32's cr1/cr2/cr3
+// (same registers, same order), so alias them via macro instead of
+// touching every sercfg.cr1/cr2/cr3 call site below.
+#define cr1 ctl0
+#define cr2 ctl1
+#define cr3 ctl2
+
+// Map GD32H7 USART registers.
+#define USART_CR1_UE      USART_CTL0_UEN
+#define USART_CR1_IDLEIE  USART_CTL0_IDLEIE
+#define USART_CR1_RXNEIE  USART_CTL0_RBNEIE
+#define USART_CR1_PCE     USART_CTL0_PCEN
+#define USART_CR1_PS      USART_CTL0_PM
+#define USART_CR1_M0      USART_CTL0_WL0
+#define USART_CR1_M       (USART_CTL0_WL0 | USART_CTL0_WL1)
+#define USART_CR2_STOP1_BITS USART_STB_1BIT
+#define USART_CR2_STOP2_BITS USART_STB_2BIT
+#define USART_CR3_DMAR    USART_CTL2_DENR
+#define USART_CR3_DMAT    USART_CTL2_DENT
+#define USART_CR3_RTSE    USART_CTL2_RTSEN
+#define USART_CR3_CTSE    USART_CTL2_CTSEN
+#define USART_CR3_HDSEL   USART_CTL2_HDEN
+#define USART_CR3_DEM     USART_CTL2_DEM
+#define USART_CR3_ONEBIT  USART_CTL2_OSB
+#define USART_SR_IDLE     USART_STAT_IDLEF
+
+// GD32's UART LLD stores the USART base as a flat uint32_t. Provide a minimal register
+// layout matching gd32h73x_75x_usart.h (CTL0/1/2=0x00/04/08, STAT=0x1C,
+// RDATA=0x24, TDATA=0x28) so ->usart->RDR/TDR access still works.
+
+// TODO£ºAdapt UARTDriver.cpp to use GD32_USART_REGS() instead of
+// USART_REGS() for GD32H7, and remove this struct.
+typedef struct {
+    volatile uint32_t CR1;
+    volatile uint32_t CR2;
+    volatile uint32_t CR3;
+    uint32_t reserved0[4];
+    volatile uint32_t SR;
+    uint32_t reserved1;
+    volatile uint32_t RDR;
+    volatile uint32_t TDR;
+} GD32_USART_TypeDef;
+#define GD32_USART_REGS(usart_base) ((GD32_USART_TypeDef *)(usart_base))
+
+// GD32's SerialDriver.usart is a flat register base address, not a
+// USART_TypeDef* like STM32's, so wrap it through GD32_USART_REGS()
+// to let shared code use USART_REGS(sdp)->FIELD uniformly.
+#define USART_REGS(sdp) (GD32_USART_REGS((sdp)->usart))
+#else
+// on STM32, sdp->usart is already a real USART_TypeDef*, so this is a pass-through.
+#define USART_REGS(sdp) ((sdp)->usart)
+#endif
+
 #if HAL_WITH_IO_MCU
 extern ChibiOS::UARTDriver uart_io;
 #endif
@@ -405,7 +459,9 @@ void UARTDriver::_begin(uint32_t b, uint16_t rxS, uint16_t txS)
                                             (void *)this);
                     osalDbgAssert(rxdma, "stream alloc failed");
                     chSysUnlock();
-#if defined(STM32F7) || defined(STM32H7) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
+#if defined(GD32H7)
+                    dmaStreamSetPeripheral(rxdma, &GD32_USART_REGS(((SerialDriver*)sdef.serial)->usart)->RDR);
+#elif defined(STM32F7) || defined(STM32H7) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
                     dmaStreamSetPeripheral(rxdma, &((SerialDriver*)sdef.serial)->usart->RDR);
 #else
                     dmaStreamSetPeripheral(rxdma, &((SerialDriver*)sdef.serial)->usart->DR);
@@ -476,7 +532,7 @@ void UARTDriver::_begin(uint32_t b, uint16_t rxS, uint16_t txS)
             if (rx_dma_enabled) {
                 //Configure serial driver to skip handling RX packets
                 //because we will handle them via DMA
-                ((SerialDriver*)sdef.serial)->usart->CR1 &= ~USART_CR1_RXNEIE;
+                USART_REGS((SerialDriver*)sdef.serial)->CR1 &= ~USART_CR1_RXNEIE;
                 // Start DMA
                 if (!was_initialised) {
                     dmaStreamDisable(rxdma);
@@ -533,7 +589,9 @@ void UARTDriver::dma_tx_allocate(Shared_DMA *ctx)
                             (void *)this);
     osalDbgAssert(txdma, "stream alloc failed");
     chSysUnlock();
-#if defined(STM32F7) || defined(STM32H7) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
+#if defined(GD32H7)
+    dmaStreamSetPeripheral(txdma, &GD32_USART_REGS(((SerialDriver*)sdef.serial)->usart)->TDR);
+#elif defined(STM32F7) || defined(STM32H7) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
     dmaStreamSetPeripheral(txdma, &((SerialDriver*)sdef.serial)->usart->TDR);
 #else
     dmaStreamSetPeripheral(txdma, &((SerialDriver*)sdef.serial)->usart->DR);
@@ -586,6 +644,19 @@ void UARTDriver::rx_irq_cb(void* self)
     //disable dma, triggering DMA transfer complete interrupt
     dmaStreamDisable(uart_drv->rxdma);
     uart_drv->rxdma->channel->CCR &= ~STM32_DMA_CR_EN;
+#elif defined(GD32H7)
+    // GD32's DMAv2 stream struct (gd32_dma.h) has no ->stream/->channel
+    // sub-struct pointer fields like STM32's equivalents, so the raw
+    // stream-register pokes below can't work here. Check the IDLE flag
+    // via USART_REGS(), then disable the stream through ChibiOS's
+    // portable dmaStreamDisable() macro instead.
+    volatile uint32_t sr = USART_REGS((SerialDriver*)(uart_drv->sdef.serial))->SR;
+    if (sr & USART_SR_IDLE) {
+        volatile uint32_t dr = USART_REGS((SerialDriver*)(uart_drv->sdef.serial))->RDR;
+        (void)dr;
+        //disable dma, triggering DMA transfer complete interrupt
+        dmaStreamDisable(uart_drv->rxdma);
+    }
 #else
     volatile uint16_t sr = ((SerialDriver*)(uart_drv->sdef.serial))->usart->SR;
     if(sr & USART_SR_IDLE) {
@@ -1140,6 +1211,11 @@ void UARTDriver::_rx_timer_tick(void)
         //let's handle that here so that we can continue receiving
 #if defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
         bool enabled = (rxdma->channel->CCR & STM32_DMA_CR_EN);
+#elif defined(GD32H7)
+        // GD32's DMA stream struct (gd32_dma.h) has no ->stream pointer
+        // field, so read the CHXCTL register directly via the DMA_CHCTL()
+        // vendor macro (gd32h73x_75x_dma.h) using dma_base/channel instead.
+        bool enabled = (DMA_CHCTL(rxdma->dma_base, rxdma->channel) & STM32_DMA_CR_EN);
 #else
         bool enabled = (rxdma->stream->CR & STM32_DMA_CR_EN);
 #endif
@@ -1378,10 +1454,10 @@ void UARTDriver::set_flow_control(enum flow_control flowcontrol)
         _rts_is_active = true;
         // disable hardware CTS support
         chSysLock();
-        if ((sd->usart->CR3 & (USART_CR3_CTSE | USART_CR3_RTSE)) != 0) {
-            sd->usart->CR1 &= ~USART_CR1_UE;
-            sd->usart->CR3 &= ~(USART_CR3_CTSE | USART_CR3_RTSE);
-            sd->usart->CR1 |= USART_CR1_UE;
+        if ((USART_REGS(sd)->CR3 & (USART_CR3_CTSE | USART_CR3_RTSE)) != 0) {
+            USART_REGS(sd)->CR1 &= ~USART_CR1_UE;
+            USART_REGS(sd)->CR3 &= ~(USART_CR3_CTSE | USART_CR3_RTSE);
+            USART_REGS(sd)->CR1 |= USART_CR1_UE;
         }
         chSysUnlock();
         break;
@@ -1400,12 +1476,12 @@ void UARTDriver::set_flow_control(enum flow_control flowcontrol)
         _rts_is_active = true;
         // enable hardware CTS support, disable RTS support as we do that in software
         chSysLock();
-        if ((sd->usart->CR3 & (USART_CR3_CTSE | USART_CR3_RTSE)) != USART_CR3_CTSE) {
+        if ((USART_REGS(sd)->CR3 & (USART_CR3_CTSE | USART_CR3_RTSE)) != USART_CR3_CTSE) {
             // CTSE and RTSE can only be written when uart is disabled
-            sd->usart->CR1 &= ~USART_CR1_UE;
-            sd->usart->CR3 |= USART_CR3_CTSE;
-            sd->usart->CR3 &= ~USART_CR3_RTSE;
-            sd->usart->CR1 |= USART_CR1_UE;
+            USART_REGS(sd)->CR1 &= ~USART_CR1_UE;
+            USART_REGS(sd)->CR3 |= USART_CR3_CTSE;
+            USART_REGS(sd)->CR3 &= ~USART_CR3_RTSE;
+            USART_REGS(sd)->CR1 |= USART_CR1_UE;
         }
         chSysUnlock();
         break;
@@ -1420,11 +1496,11 @@ void UARTDriver::set_flow_control(enum flow_control flowcontrol)
 
             // Enable in driver, if not already set
             chSysLock();
-            if ((sd->usart->CR3 & USART_CR3_DEM) != USART_CR3_DEM) {
+            if ((USART_REGS(sd)->CR3 & USART_CR3_DEM) != USART_CR3_DEM) {
                 // Disable UART, set bit and then re-enable
-                sd->usart->CR1 &= ~USART_CR1_UE;
-                sd->usart->CR3 |= USART_CR3_DEM;
-                sd->usart->CR1 |= USART_CR1_UE;
+                USART_REGS(sd)->CR1 &= ~USART_CR1_UE;
+                USART_REGS(sd)->CR3 |= USART_CR3_DEM;
+                USART_REGS(sd)->CR1 |= USART_CR1_UE;
             }
             chSysUnlock();
         } else
@@ -1528,7 +1604,7 @@ void UARTDriver::configure_parity(uint8_t v)
     if (rx_dma_enabled) {
         // Configure serial driver to skip handling RX packets
         // because we will handle them via DMA
-        ((SerialDriver*)sdef.serial)->usart->CR1 &= ~USART_CR1_RXNEIE;
+        USART_REGS((SerialDriver*)sdef.serial)->CR1 &= ~USART_CR1_RXNEIE;
     }
 #endif
 #endif // HAL_USE_SERIAL
@@ -1564,7 +1640,7 @@ void UARTDriver::set_stop_bits(int n)
     if (rx_dma_enabled) {
         //Configure serial driver to skip handling RX packets
         //because we will handle them via DMA
-        ((SerialDriver*)sdef.serial)->usart->CR1 &= ~USART_CR1_RXNEIE;
+        USART_REGS((SerialDriver*)sdef.serial)->CR1 &= ~USART_CR1_RXNEIE;
     }
 #endif
 #endif // HAL_USE_SERIAL
@@ -1636,9 +1712,9 @@ bool UARTDriver::set_options(uint16_t options)
 
 #if HAL_USE_SERIAL == TRUE
     SerialDriver *sd = (SerialDriver*)(sdef.serial);
-    uint32_t cr2 = sd->usart->CR2;
-    uint32_t cr3 = sd->usart->CR3;
-    bool was_enabled = (sd->usart->CR1 & USART_CR1_UE);
+    uint32_t cr2 = USART_REGS(sd)->CR2;
+    uint32_t cr3 = USART_REGS(sd)->CR3;
+    bool was_enabled = (USART_REGS(sd)->CR1 & USART_CR1_UE);
 
     /*
       allow for RX, TX, RTS and CTS pins to be remapped via BRD_ALT_CONFIG
@@ -1761,21 +1837,21 @@ bool UARTDriver::set_options(uint16_t options)
 
     set_pushpull(options);
 
-    if (sd->usart->CR2 == cr2 &&
-        sd->usart->CR3 == cr3) {
+    if (USART_REGS(sd)->CR2 == cr2 &&
+        USART_REGS(sd)->CR3 == cr3) {
         // no change
         return ret;
     }
 
     if (was_enabled) {
-        sd->usart->CR1 &= ~USART_CR1_UE;
+        USART_REGS(sd)->CR1 &= ~USART_CR1_UE;
     }
 
-    sd->usart->CR2 = cr2;
-    sd->usart->CR3 = cr3;
+    USART_REGS(sd)->CR2 = cr2;
+    USART_REGS(sd)->CR3 = cr3;
 
     if (was_enabled) {
-        sd->usart->CR1 |= USART_CR1_UE;
+        USART_REGS(sd)->CR1 |= USART_CR1_UE;
     }
 #endif // HAL_USE_SERIAL == TRUE
     return ret;

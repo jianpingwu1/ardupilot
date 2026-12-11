@@ -25,7 +25,11 @@ extern const AP_HAL::HAL& hal;
 
 #if HAL_USE_EICU == TRUE
 
-#if STM32_EICU_USE_TIM10 || STM32_EICU_USE_TIM11 || STM32_EICU_USE_TIM13 || STM32_EICU_USE_TIM14
+#if defined(GD32H7)
+#if GD32_EICU_USE_TIMER15 || GD32_EICU_USE_TIMER16
+#error "Timers with only one channel are not supported"
+#endif
+#elif STM32_EICU_USE_TIM10 || STM32_EICU_USE_TIM11 || STM32_EICU_USE_TIM13 || STM32_EICU_USE_TIM14
 #error "Timers with only one channel are not supported"
 #endif
 
@@ -59,7 +63,11 @@ void SoftSigReaderInt::init(EICUDriver* icu_drv, eicuchannel_t chan)
     last_value = 0;
     _icu_drv = icu_drv;
     eicuchannel_t aux_chan = get_pair_channel(chan);
+#if defined(GD32H7)
+    icucfg.dmainten = 0;
+#else
     icucfg.dier = 0;
+#endif
     icucfg.frequency = INPUT_CAPTURE_FREQUENCY;
     for (int i=0; i< EICU_CHANNEL_ENUM_END; i++) {
         icucfg.iccfgp[i]=nullptr;
@@ -84,10 +92,15 @@ void SoftSigReaderInt::init(EICUDriver* icu_drv, eicuchannel_t chan)
     aux_channel_config.capture_cb = _irq_handler;
 
     eicuStart(_icu_drv, &icucfg);
+#if defined(GD32H7)
+    gd32_timer_set_input_filter(_icu_drv->tim, chan, 2);
+    gd32_timer_set_channel_input(_icu_drv->tim, aux_chan, 2);
+#else
     //sets input filtering to 4 timer clock
     stm32_timer_set_input_filter(_icu_drv->tim, chan, 2);
     //sets input for aux_chan
     stm32_timer_set_channel_input(_icu_drv->tim, aux_chan, 2);
+#endif
     eicuEnable(_icu_drv);
 }
 
@@ -100,6 +113,24 @@ void SoftSigReaderInt::_irq_handler(EICUDriver *eicup, eicuchannel_t aux_channel
 {
     eicuchannel_t channel = get_pair_channel(aux_channel);
     pulse_t pulse;
+#if defined(GD32H7)
+    pulse.w0 = GD32_TIMER_CHCV(eicup->tim, channel);
+    pulse.w1 = GD32_TIMER_CHCV(eicup->tim, aux_channel);
+
+    _singleton->sigbuf.push(pulse);
+
+    //check for missed interrupt
+    uint32_t mask = (TIMER_INTF_CH0OF << channel) | (TIMER_INTF_CH0OF << aux_channel);
+    if ((TIMER_INTF(eicup->tim) & mask) != 0) {
+        //we have missed some pulses
+        //try to reset RCProtocol parser by returning invalid value (i.e. 0 width pulse)
+        pulse.w0 = 0;
+        pulse.w1 = 0;
+        _singleton->sigbuf.push(pulse);
+        // INTF is write-0-to-clear, writing 1s leaves flags raised meanwhile intact
+        TIMER_INTF(eicup->tim) = ~mask;
+    }
+#else
     pulse.w0 = eicup->tim->CCR[channel];
     pulse.w1 = eicup->tim->CCR[aux_channel];
 
@@ -116,6 +147,7 @@ void SoftSigReaderInt::_irq_handler(EICUDriver *eicup, eicuchannel_t aux_channel
         //reset overcapture mask
         eicup->tim->SR &= ~mask;
     }
+#endif
 }
 
 bool SoftSigReaderInt::read(uint32_t &widths0, uint32_t &widths1)

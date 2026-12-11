@@ -120,6 +120,11 @@ void GPIO::init()
 
 #ifdef HAL_PIN_ALT_CONFIG
 // chosen alternative config
+#if defined(GD32H7)
+#define ALT_CONFIG_HIGH PAL_GD32_HIGH
+#else
+#define ALT_CONFIG_HIGH PAL_STM32_HIGH
+#endif
 uint8_t GPIO::alt_config;
 
 /*
@@ -163,8 +168,8 @@ void GPIO::setup_alt_config(void)
 #endif // HAVE_GPIO_PINS
                 continue;
             }
-            const iomode_t mode = alt.mode & ~PAL_STM32_HIGH;
-            const uint8_t odr = (alt.mode & PAL_STM32_HIGH)?1:0;
+            const iomode_t mode = alt.mode & ~ALT_CONFIG_HIGH;
+            const uint8_t odr = (alt.mode & ALT_CONFIG_HIGH)?1:0;
             palSetLineMode(alt.line, mode);
             palWriteLine(alt.line, odr);
         }

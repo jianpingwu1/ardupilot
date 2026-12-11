@@ -78,7 +78,7 @@ void* Util::malloc_type(size_t size, AP_HAL::Util::Memory_Type mem_type)
     } else if (mem_type == AP_HAL::Util::MEM_FAST) {
         return malloc_fastmem(size);
     } else if (mem_type == AP_HAL::Util::MEM_FILESYSTEM) {
-#if defined(STM32H7)
+#if defined(STM32H7) || defined(GD32H7)
         return malloc_axi_sram(size);
 #else
         return malloc_dma(size);
@@ -390,6 +390,16 @@ bool Util::was_watchdog_reset() const
 }
 
 #if CH_DBG_ENABLE_STACK_CHECK == TRUE && !defined(HAL_BOOTLOADER_BUILD)
+
+#if HAL_ENABLE_THREAD_STATISTICS
+// RTC2US() converts DWT->CYCCNT ticks, which run at the core clock
+#if defined(GD32_SYSCLK)
+#define HAL_THREAD_STATS_CLOCK GD32_SYSCLK
+#else
+#define HAL_THREAD_STATS_CLOCK STM32_HSECLK
+#endif
+#endif
+
 /*
   display stack usage as text buffer for @SYS/threads.txt
  */
@@ -437,7 +447,7 @@ __RAMFUNC__ void Util::thread_info(ExpandingString &str)
                         // more than a loop slice is bad for everyone else, warn on
                         // more than a 200Hz slice so that only the worst offenders are identified
                         // also don't do this for the main or idle threads
-                        tp != chThdGetSelfX() && unsigned(RTC2US(STM32_HSECLK, stats.worst)) > 5000
+                        tp != chThdGetSelfX() && unsigned(RTC2US(HAL_THREAD_STATS_CLOCK, stats.worst)) > 5000
                             && tp != get_main_thread() && tp->realprio != 1 ? "*" : "");
         } else {
             str.printf("%-13.13s PRI=%3u sp=%p STACK=%4u/%4u\n",

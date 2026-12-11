@@ -1,0 +1,8 @@
+# SERIAL0 (USBHS0) carries GCS/MAVLink telemetry over USB CDC.
+SERIAL0_PROTOCOL 2
+
+# SERIAL1 (USART2) is hal.console (boot banner/printf only).
+SERIAL1_PROTOCOL -1
+
+# SERIAL2 (USART0) backup MAVLink on hardware UART.
+SERIAL2_PROTOCOL 2

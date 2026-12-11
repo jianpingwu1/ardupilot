@@ -43,6 +43,8 @@
 #include "AP_HAL_ChibiOS.h"
 # if defined(STM32H7XX) || defined(STM32G4)
 #include "CANFDIface.h"
+# elif defined(GD32H7)
+#include "CANIface_GD32.h"
 # else
 #if HAL_NUM_CAN_IFACES
 #include "bxcan.hpp"

@@ -1,0 +1,21 @@
+# Bi-directional dshot version of GD32H757_BFV1
+
+include ../GD32H757_BFV1/hwdef.dat
+
+# undefine the pins we are going to change
+undef PA0 PA1 PA2 PA3 PB0 PB1 PC8 PC9
+
+# Motors. BIDIR goes on one channel of each CH0/CH1 and CH2/CH3 pair, the
+# partner channel shares that input-capture DMA automatically.
+PA0 TIMER1_CH0 TIMER1 PWM(1) GPIO(50)
+PA1 TIMER1_CH1 TIMER1 PWM(2) GPIO(51) BIDIR
+PA2 TIMER1_CH2 TIMER1 PWM(3) GPIO(52)
+PA3 TIMER1_CH3 TIMER1 PWM(4) GPIO(53) BIDIR
+PB0 TIMER2_CH2 TIMER2 PWM(5) GPIO(54) BIDIR
+PB1 TIMER2_CH3 TIMER2 PWM(6) GPIO(55)
+PC8 TIMER7_CH2 TIMER7 PWM(7) GPIO(56) BIDIR
+PC9 TIMER7_CH3 TIMER7 PWM(8) GPIO(57)
+
+# all 16 DMA streams are in use and other peripherals already share, keep the
+# DShot UP streams (shared with the input-capture channels) to themselves
+DMA_NOSHARE TIMER2* TIMER1* TIMER7*

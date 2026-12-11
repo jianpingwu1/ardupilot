@@ -391,7 +391,7 @@ static CrashCatcherReturnCodes CrashCatcher_DumpEndFlash(void)
 static void CrashCatcher_DumpStartHex(const CrashCatcherInfo* pInfo)
 {
     g_info = *pInfo;
-    
+
     printString("\r\n\r\n");
     if (pInfo->isBKPT)
         printString("BREAKPOINT");
@@ -399,7 +399,7 @@ static void CrashCatcher_DumpStartHex(const CrashCatcherInfo* pInfo)
         printString("CRASH");
     printString(" ENCOUNTERED\r\n"
                  "Enable logging and then press any key to start dump.\r\n");
-    
+
     waitForUserInput();
     printString("\r\n");
 }
@@ -499,6 +499,28 @@ static CrashCatcherReturnCodes CrashCatcher_DumpEndHex(void)
  */
 static void init_uarts(void)
 {
+#if defined(GD32H7)
+    uint32_t u = (uint32_t)HAL_CRASH_SERIAL_PORT;
+
+    IRQ_DISABLE_HAL_CRASH_SERIAL_PORT();
+    RCC_RESET_HAL_CRASH_SERIAL_PORT();
+
+    /* Baud rate setting: GD32 USART_BAUD is pre-scaled by the
+     * selected USART clock (GD32_USARTxCLK). */
+    uint32_t fck = (HAL_CRASH_SERIAL_PORT_CLOCK + (HAL_CRASH_SERIAL_PORT_BAUD / 2))
+                   / HAL_CRASH_SERIAL_PORT_BAUD;
+    USART_BAUD(u) = fck;
+
+    /* Clear all clearable status flags, then flush the RX path
+     * (matches gd32_usart_init() in hal_serial_lld.c). */
+    USART_INTC(u) = USART_INTC_PEC  | USART_INTC_FEC  | USART_INTC_NEC
+                  | USART_INTC_OREC | USART_INTC_IDLEC | USART_INTC_TCC
+                  | USART_INTC_LBDC;
+    (void)USART_RDATA(u);
+
+    USART_CTL0(u) = USART_CTL0_UEN | USART_CTL0_TEN | USART_CTL0_REN;
+    uart_initialised = true;
+#else
     USART_TypeDef *u = HAL_CRASH_SERIAL_PORT;
     IRQ_DISABLE_HAL_CRASH_SERIAL_PORT();
     RCC_RESET_HAL_CRASH_SERIAL_PORT();
@@ -532,6 +554,7 @@ static void init_uarts(void)
     u->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE;
 
     uart_initialised = true;
+#endif // GD32H7
 }
 
 int CrashCatcher_getc(void);
@@ -540,12 +563,21 @@ int CrashCatcher_getc(void)
     if (!uart_initialised) {
         init_uarts();
     }
+
+#if defined(GD32H7)
+    uint32_t u = (uint32_t)HAL_CRASH_SERIAL_PORT;
+#else
     USART_TypeDef *u = HAL_CRASH_SERIAL_PORT;
+#endif
+
     // wait for a follwing string, only then do we start dumping
     static const char* wait_for_string = "dump_crash_log";
     uint8_t curr_off = 0;
     while (true) {
-#if defined(STM32F7) || defined(STM32H7) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
+#if defined(GD32H7)
+        while (!(USART_STAT_RBNE & USART_STAT(u))) {}
+        uint8_t c = (uint8_t)USART_RDATA(u);
+#elif defined(STM32F7) || defined(STM32H7) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
         while (!(USART_ISR_RXNE & u->ISR)) {}
         uint8_t c = u->RDR;
 #else
@@ -570,6 +602,13 @@ void CrashCatcher_putc(int c)
     if (!uart_initialised) {
         init_uarts();
     }
+#if defined(GD32H7)
+    uint32_t u = (uint32_t)HAL_CRASH_SERIAL_PORT;
+    USART_TDATA(u) = c & 0xFF;
+    while (!(USART_STAT_TC & USART_STAT(u))) {
+        stm32_watchdog_pat();
+    }
+#else
     USART_TypeDef *u = HAL_CRASH_SERIAL_PORT;
 #if defined(STM32F7) || defined(STM32H7) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
     u->TDR = c & 0xFF;
@@ -584,5 +623,6 @@ void CrashCatcher_putc(int c)
         // keep alive while dump is happening
         stm32_watchdog_pat();
     }
+#endif // GD32H7
 }
 #endif // #if defined(HAL_CRASH_SERIAL_PORT)

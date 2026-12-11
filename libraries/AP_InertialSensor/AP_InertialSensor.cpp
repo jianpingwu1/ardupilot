@@ -82,7 +82,7 @@ extern const AP_HAL::HAL& hal;
 #endif
 #endif
 
-#if defined(STM32H7) || defined(STM32F7)
+#if defined(STM32H7) || defined(STM32F7) || defined(GD32H7)
 #define MPU_FIFO_FASTSAMPLE_DEFAULT 1
 #else
 #define MPU_FIFO_FASTSAMPLE_DEFAULT 0

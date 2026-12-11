@@ -46,8 +46,13 @@ static_assert(sizeof(systime_t) == sizeof(sysinterval_t), "expected systime_t sa
 #if defined(HAL_EXPECTED_SYSCLOCK)
 #ifdef STM32_SYS_CK
 static_assert(HAL_EXPECTED_SYSCLOCK == STM32_SYS_CK, "unexpected STM32_SYS_CK value got " XSTR(STM32_HCLK) " expected " XSTR(HAL_EXPECTED_SYSCLOCK));
+#elif defined(GD32_SYSCLK)
+// GD32's hal_lld.h (GD32H73x_75x) computes the final SYSCLK frequency as GD32_SYSCLK.
+static_assert(HAL_EXPECTED_SYSCLOCK == GD32_SYSCLK, "unexpected GD32_SYSCLK value got " XSTR(GD32_SYSCLK) " expected " XSTR(HAL_EXPECTED_SYSCLOCK));
 #elif defined(STM32_HCLK)
 static_assert(HAL_EXPECTED_SYSCLOCK == STM32_HCLK, "unexpected STM32_HCLK value got " XSTR(STM32_HCLK) " expected " XSTR(HAL_EXPECTED_SYSCLOCK));
+#elif defined(GD32_HCLK)
+static_assert(HAL_EXPECTED_GD32_HCLK == GD32_HCLK, "unexpected GD32_HCLK value got " XSTR(GD32_HCLK) " expected " XSTR(HAL_EXPECTED_GD32_HCLK));
 #else
 #error "unknown system clock"
 #endif

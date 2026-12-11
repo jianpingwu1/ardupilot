@@ -54,6 +54,14 @@ static_assert(CH_STORAGE_SIZE % CH_STORAGE_LINE_SIZE == 0,
 #define AP_FLASH_STORAGE_DOUBLE_PAGE 0
 #endif
 
+// group N physical sectors into one logical sector, for MCUs with sectors below 8k
+#ifndef AP_FLASH_STORAGE_PAGE_MULT
+#define AP_FLASH_STORAGE_PAGE_MULT 0
+#endif
+#if AP_FLASH_STORAGE_PAGE_MULT && AP_FLASH_STORAGE_DOUBLE_PAGE
+#error "AP_FLASH_STORAGE_PAGE_MULT and AP_FLASH_STORAGE_DOUBLE_PAGE are mutually exclusive"
+#endif
+
 class ChibiOS::Storage : public AP_HAL::Storage {
 public:
     void init() override {}
@@ -93,7 +101,9 @@ private:
 
 #ifdef STORAGE_FLASH_PAGE
     AP_FlashStorage _flash{_buffer,
-#if AP_FLASH_STORAGE_DOUBLE_PAGE
+#if AP_FLASH_STORAGE_PAGE_MULT
+            stm32_flash_getpagesize(STORAGE_FLASH_PAGE)*AP_FLASH_STORAGE_PAGE_MULT,
+#elif AP_FLASH_STORAGE_DOUBLE_PAGE
             stm32_flash_getpagesize(STORAGE_FLASH_PAGE)*2,
 #else
             stm32_flash_getpagesize(STORAGE_FLASH_PAGE),

@@ -411,9 +411,15 @@ const USBConfig usbcfg = {
 
 /*
  * Serial over USB driver configuration.
+ * GD32 USBHS0 -> USBD0, USBHS1 -> USBD1; STM32 OTG2-as-OTG1 -> USBD2;
+ * STM32 default -> USBD1.
  */
 const SerialUSBConfig serusbcfg1 = {
-#if STM32_OTG2_IS_OTG1
+#if defined(GD32_USB_USE_USBHS0) && GD32_USB_USE_USBHS0
+  &USBD0,
+#elif defined(GD32_USB_USE_USBHS1) && GD32_USB_USE_USBHS1
+  &USBD1,
+#elif defined(STM32_OTG2_IS_OTG1) && STM32_OTG2_IS_OTG1
   &USBD2,
 #else
   &USBD1,
